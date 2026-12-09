@@ -1231,6 +1231,10 @@ async function runSeedIfEmpty(): Promise<void> {
  * all 5 portals across the 2 seeded demo schools with genuine server-side RBAC.
  */
 export async function ensureUserMemberships(userId: number): Promise<void> {
+  if (process.env.ENABLE_DEMO_PROVISIONING !== 'true') {
+    return;
+  }
+
   const existing = await db
     .select()
     .from(tenantMemberships)

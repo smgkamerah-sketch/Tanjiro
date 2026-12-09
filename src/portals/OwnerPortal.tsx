@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { apiFetch, MembershipInfo } from '../lib/api';
 import { AppShell, NavItem } from '../components/AppShell';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { FeedbackBanner } from '../components/FeedbackBanner';
 import {
   exportToCsv,
   formatDateID,
@@ -358,8 +360,9 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
       onSelectTab={setActiveTab}
       onSignOut={onSignOut}
       headerActions={
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.98 }}
           onClick={() => {
             setActiveTab('tenants');
             setShowOnboard(true);
@@ -368,27 +371,15 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
         >
           <Plus className="h-3.5 w-3.5" />
           Onboarding Sekolah
-        </button>
+        </motion.button>
       }
     >
-      {feedback && (
-        <div
-          className={`mb-5 flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'success'
-              ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-              : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs font-semibold underline ml-4"
-          >
-            Tutup
-          </button>
-        </div>
-      )}
+      <div className="mb-4">
+        <FeedbackBanner
+          type={feedback?.type === 'success' ? 'ok' : 'err'}
+          text={feedback?.text ?? null}
+        />
+      </div>
 
       {loading && (
         <div className="space-y-4">
@@ -419,7 +410,11 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
         <div className="space-y-6">
           {/* KPI Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+            <motion.div
+              whileHover={{ y: -2 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="rounded-xl border border-[#E3EAF2] bg-white p-5"
+            >
               <p className="text-xs font-medium text-[#55657B]">Total Tenant Sekolah</p>
               <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#172438]">
                 {data.stats.totalTenants}
@@ -427,8 +422,12 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
               <p className="mt-1 text-xs text-[#64748B]">
                 {data.stats.activeTenants} aktif · {data.stats.trialTenants} trial · {data.stats.restrictedTenants} terbatas
               </p>
-            </div>
-            <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+            </motion.div>
+            <motion.div
+              whileHover={{ y: -2 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="rounded-xl border border-[#E3EAF2] bg-white p-5"
+            >
               <p className="text-xs font-medium text-[#55657B]">Penerimaan Langganan Terverifikasi</p>
               <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#1E8255]">
                 {formatRupiah(data.stats.verifiedSubscriptionRevenue)}
@@ -436,15 +435,23 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
               <p className="mt-1 text-xs text-[#64748B]">
                 Verifikasi transfer manual · Bukan payment gateway
               </p>
-            </div>
-            <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+            </motion.div>
+            <motion.div
+              whileHover={{ y: -2 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="rounded-xl border border-[#E3EAF2] bg-white p-5"
+            >
               <p className="text-xs font-medium text-[#55657B]">Menunggu Verifikasi Langganan</p>
               <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#B86B11]">
                 {data.stats.pendingVerificationInvoices}
               </p>
               <p className="mt-1 text-xs text-[#64748B]">Invoice subscription perlu dicek manual</p>
-            </div>
-            <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+            </motion.div>
+            <motion.div
+              whileHover={{ y: -2 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="rounded-xl border border-[#E3EAF2] bg-white p-5"
+            >
               <p className="text-xs font-medium text-[#55657B]">Agregat Siswa Terkelola</p>
               <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#172438]">
                 {data.stats.totalStudentsAcrossPlatform}
@@ -452,7 +459,7 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
               <p className="mt-1 text-xs text-[#64748B]">
                 Hitungan agregat kapasitas (tanpa akses PII anak)
               </p>
-            </div>
+            </motion.div>
           </div>
 
           {/* Privacy Guarantee Panel */}
@@ -472,13 +479,15 @@ export const OwnerPortal: React.FC<OwnerPortalProps> = ({
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={testOwnerChildPrivacyGuard}
-              className="rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3.5 py-2 text-xs font-medium text-[#172438] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
-            >
-              Uji Blokir Akses Data Anak
-            </button>
+            {import.meta.env.VITE_ENABLE_DEMO_CONTROLS === 'true' && (
+              <button
+                type="button"
+                onClick={testOwnerChildPrivacyGuard}
+                className="rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3.5 py-2 text-xs font-medium text-[#172438] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
+              >
+                Uji Blokir Akses Data Anak
+              </button>
+            )}
           </div>
 
           {/* Quick Tenant Summary Table */}

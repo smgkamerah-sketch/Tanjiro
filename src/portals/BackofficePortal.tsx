@@ -7,6 +7,7 @@ import { StudentsSection } from './backoffice/StudentsSection';
 import { DistributionSection } from './backoffice/DistributionSection';
 import { MasterAndStaffSection } from './backoffice/MasterAndStaffSection';
 import { CommsAndAuditSection } from './backoffice/CommsAndAuditSection';
+import { MembershipsSection } from './backoffice/MembershipsSection';
 import {
   Bell,
   BookOpen,
@@ -18,6 +19,7 @@ import {
   LayoutDashboard,
   Package,
   Receipt,
+  UserCog,
   UserPlus,
   Users,
   Briefcase,
@@ -103,6 +105,9 @@ export const BackofficePortal: React.FC<BackofficePortalProps> = ({
       items.push({ id: 'employees', label: 'Guru & Pegawai', icon: <Briefcase className="h-4 w-4" /> });
     }
     items.push({ id: 'communications', label: 'Reminder & Komunikasi', icon: <Bell className="h-4 w-4" /> });
+    if (role === 'school_admin') {
+      items.push({ id: 'memberships', label: 'Akses & Keanggotaan', icon: <UserCog className="h-4 w-4" /> });
+    }
     if (['school_admin', 'principal', 'treasurer'].includes(role)) {
       items.push({ id: 'audit', label: 'Audit & Dukungan', icon: <FileSearch className="h-4 w-4" /> });
     }
@@ -178,6 +183,9 @@ export const BackofficePortal: React.FC<BackofficePortalProps> = ({
       )}
       {activeTab === 'communications' && (
         <CommsAndAuditSection membershipId={activeMembership.id} mode="communications" />
+      )}
+      {activeTab === 'memberships' && role === 'school_admin' && (
+        <MembershipsSection membershipId={activeMembership.id} />
       )}
       {activeTab === 'audit' && (
         <CommsAndAuditSection membershipId={activeMembership.id} mode="audit" />

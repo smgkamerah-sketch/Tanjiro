@@ -5,6 +5,8 @@ import {
   tenants,
   subscriptions,
   plans,
+  users,
+  tenantMemberships,
   schoolProfiles,
   academicYears,
   semesters,
@@ -27,12 +29,37 @@ import {
   supportTickets,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requireMembership, writeAuditLog } from '../../middleware/auth.ts';
-import { computeInvoiceStatus, hasPermission } from '../rbac.ts';
+import { computeInvoiceStatus, getRoleDisplayName, hasPermission } from '../rbac.ts';
+import { generateUniqueCode, HttpError } from '../ids.ts';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 
 export const backofficeRouter = Router();
 
 backofficeRouter.use(requireAuth);
+
+function parsePagination(query: Record<string, unknown>, pageKey = 'page', defaultLimit = 50, maxLimit = 200) {
+  const rawPage = Number(query[pageKey]);
+  const rawLimit = Number(query.limit);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, maxLimit) : defaultLimit;
+  return { page, limit };
+}
+
+function paginateList<T>(list: T[], page: number, limit: number) {
+  const total = list.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * limit;
+  return {
+    items: list.slice(start, start + limit),
+    pagination: {
+      page: safePage,
+      limit,
+      total,
+      totalPages,
+    },
+  };
+}
 
 // ==================== M09: DASHBOARD & SPP REPORT ====================
 backofficeRouter.get('/dashboard', requireMembership('dashboard:view'), async (req: AuthRequest, res) => {
@@ -320,6 +347,100 @@ backofficeRouter.post('/master/subjects', requireMembership('master:write', true
   }
 });
 
+backofficeRouter.patch('/master/classes/:id', requireMembership('master:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const classId = Number(req.params.id);
+  const parsed = createClassSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(classId) || classId <= 0) {
+    return res.status(400).json({ error: 'Data pembaruan kelas tidak valid.' });
+  }
+  try {
+    if (parsed.data.homeroomEmployeeId) {
+      const [emp] = await db
+        .select({ id: employees.id })
+        .from(employees)
+        .where(and(eq(employees.id, parsed.data.homeroomEmployeeId), eq(employees.tenantId, tenantId)))
+        .limit(1);
+      if (!emp) {
+        return res.status(404).json({ error: 'Wali kelas yang dipilih tidak ditemukan pada sekolah ini.' });
+      }
+    }
+
+    const [updated] = await db
+      .update(schoolClasses)
+      .set({
+        name: parsed.data.name.trim(),
+        gradeLevel: parsed.data.gradeLevel.trim(),
+        roomName: parsed.data.roomName.trim(),
+        capacity: parsed.data.capacity,
+        homeroomEmployeeId: parsed.data.homeroomEmployeeId ?? null,
+      })
+      .where(and(eq(schoolClasses.id, classId), eq(schoolClasses.tenantId, tenantId)))
+      .returning();
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Kelas tidak ditemukan.' });
+    }
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'CLASS_UPDATED',
+      entityType: 'school_class',
+      entityId: String(updated.id),
+      metadata: { name: updated.name, gradeLevel: updated.gradeLevel, roomName: updated.roomName },
+    });
+
+    res.json({ class: updated });
+  } catch (err) {
+    console.error('Update class failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui data kelas.' });
+  }
+});
+
+backofficeRouter.patch('/master/subjects/:id', requireMembership('master:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const subjectId = Number(req.params.id);
+  const parsed = createSubjectSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(subjectId) || subjectId <= 0) {
+    return res.status(400).json({ error: 'Data pembaruan mata pelajaran tidak valid.' });
+  }
+  try {
+    const [updated] = await db
+      .update(subjects)
+      .set({
+        code: parsed.data.code.trim(),
+        name: parsed.data.name.trim(),
+        curriculum: parsed.data.curriculum.trim(),
+        gradeLevel: parsed.data.gradeLevel.trim(),
+      })
+      .where(and(eq(subjects.id, subjectId), eq(subjects.tenantId, tenantId)))
+      .returning();
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Mata pelajaran tidak ditemukan.' });
+    }
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'SUBJECT_UPDATED',
+      entityType: 'subject',
+      entityId: String(updated.id),
+      metadata: { code: updated.code, name: updated.name },
+    });
+
+    res.json({ subject: updated });
+  } catch (err) {
+    console.error('Update subject failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui data mata pelajaran.' });
+  }
+});
+
 // ==================== M04: STUDENTS & GUARDIANS & 360 PROFILE ====================
 backofficeRouter.get('/students', requireMembership('students:read'), async (req: AuthRequest, res) => {
   const tenantId = req.membership!.tenantId!;
@@ -358,7 +479,15 @@ backofficeRouter.get('/students', requireMembership('students:read'), async (req
       };
     });
 
-    res.json({ students: result, classes: classRows, guardians: guardianRows });
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 'page', 50, 200);
+    const paged = paginateList(result, page, limit);
+
+    res.json({
+      students: paged.items,
+      pagination: paged.pagination,
+      classes: classRows,
+      guardians: guardianRows,
+    });
   } catch (err) {
     console.error('Fetch students failed:', err);
     res.status(500).json({ error: 'Gagal memuat data siswa.' });
@@ -425,7 +554,10 @@ backofficeRouter.get('/students/:id', requireMembership('students:read'), async 
         }),
         balance: Math.max(0, inv.netAmount - inv.paidAmount),
       })),
-      payments: payRows,
+      payments: payRows.map(({ proofFileData, ...rest }) => ({
+        ...rest,
+        hasProofFile: Boolean(proofFileData && rest.proofFileMime),
+      })),
       distributions: distRows.map((d) => ({
         ...d,
         item: itemMap.get(d.itemId) ?? null,
@@ -636,6 +768,171 @@ backofficeRouter.post('/students/:id/lifecycle', requireMembership('students:wri
   }
 });
 
+const updateStudentSchema = z.object({
+  nis: z.string().min(3).max(30),
+  nisn: z.string().min(4).max(30),
+  fullName: z.string().min(2).max(120),
+  gender: z.enum(['L', 'P']),
+  birthDate: z.string().min(8).max(20),
+  address: z.string().min(3).max(240),
+  achievements: z.array(z.string().min(1).max(160)).max(20).optional(),
+});
+
+backofficeRouter.patch('/students/:id', requireMembership('students:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const studentId = Number(req.params.id);
+  const parsed = updateStudentSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(studentId) || studentId <= 0) {
+    return res.status(400).json({ error: parsed.success ? 'ID siswa tidak valid.' : parsed.error.issues[0]?.message ?? 'Data siswa tidak valid.' });
+  }
+  const d = parsed.data;
+  try {
+    const [existing] = await db
+      .select()
+      .from(students)
+      .where(and(eq(students.id, studentId), eq(students.tenantId, tenantId)))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+
+    if (d.nis.trim() !== existing.nis) {
+      const dup = await db
+        .select({ id: students.id })
+        .from(students)
+        .where(and(eq(students.tenantId, tenantId), eq(students.nis, d.nis.trim()), ne(students.id, studentId)))
+        .limit(1);
+      if (dup.length > 0) {
+        return res.status(409).json({ error: `NIS "${d.nis.trim()}" sudah digunakan siswa lain di sekolah ini.` });
+      }
+    }
+
+    const [updated] = await db
+      .update(students)
+      .set({
+        nis: d.nis.trim(),
+        nisn: d.nisn.trim(),
+        fullName: d.fullName.trim(),
+        gender: d.gender,
+        birthDate: d.birthDate,
+        address: d.address.trim(),
+        achievements: d.achievements !== undefined ? d.achievements.map((a) => a.trim()).filter(Boolean) : existing.achievements,
+      })
+      .where(and(eq(students.id, studentId), eq(students.tenantId, tenantId)))
+      .returning();
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'STUDENT_UPDATED',
+      entityType: 'student',
+      entityId: String(updated.id),
+      metadata: { nis: updated.nis, fullName: updated.fullName },
+    });
+
+    res.json({ student: updated });
+  } catch (err) {
+    console.error('Update student failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui data siswa.' });
+  }
+});
+
+const updateGuardianSchema = z.object({
+  fullName: z.string().min(2).max(120),
+  relation: z.enum(['Ayah', 'Ibu', 'Wali']),
+  phone: z.string().min(6).max(30),
+  email: z.string().email(),
+  address: z.string().min(3).max(240),
+});
+
+backofficeRouter.patch('/guardians/:id', requireMembership('students:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const guardianId = Number(req.params.id);
+  const parsed = updateGuardianSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(guardianId) || guardianId <= 0) {
+    return res.status(400).json({ error: 'Data pembaruan wali murid tidak valid.' });
+  }
+  try {
+    const [updated] = await db
+      .update(guardians)
+      .set({
+        fullName: parsed.data.fullName.trim(),
+        relation: parsed.data.relation,
+        phone: parsed.data.phone.trim(),
+        email: parsed.data.email.trim().toLowerCase(),
+        address: parsed.data.address.trim(),
+      })
+      .where(and(eq(guardians.id, guardianId), eq(guardians.tenantId, tenantId)))
+      .returning();
+
+    if (!updated) return res.status(404).json({ error: 'Data wali murid tidak ditemukan.' });
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'GUARDIAN_UPDATED',
+      entityType: 'guardian',
+      entityId: String(updated.id),
+      metadata: { fullName: updated.fullName, email: updated.email },
+    });
+
+    res.json({ guardian: updated });
+  } catch (err) {
+    console.error('Update guardian failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui data wali murid.' });
+  }
+});
+
+const verifyGuardianLinkSchema = z.object({
+  verified: z.boolean(),
+  relationship: z.enum(['Ayah', 'Ibu', 'Wali']).optional(),
+});
+
+backofficeRouter.patch('/student-guardians/:id/verify', requireMembership('students:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const linkId = Number(req.params.id);
+  const parsed = verifyGuardianLinkSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(linkId) || linkId <= 0) {
+    return res.status(400).json({ error: 'Parameter verifikasi relasi wali-anak tidak valid.' });
+  }
+  try {
+    const [existing] = await db
+      .select()
+      .from(studentGuardians)
+      .where(and(eq(studentGuardians.id, linkId), eq(studentGuardians.tenantId, tenantId)))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Relasi wali-anak tidak ditemukan.' });
+
+    const [updated] = await db
+      .update(studentGuardians)
+      .set({
+        relationship: parsed.data.relationship ?? existing.relationship,
+        verifiedAt: parsed.data.verified ? new Date() : null,
+        verifiedByUserId: parsed.data.verified ? req.dbUser!.id : null,
+      })
+      .where(and(eq(studentGuardians.id, linkId), eq(studentGuardians.tenantId, tenantId)))
+      .returning();
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: parsed.data.verified ? 'GUARDIAN_LINK_VERIFIED' : 'GUARDIAN_LINK_REVOKED',
+      entityType: 'student_guardian',
+      entityId: String(updated.id),
+      metadata: { studentId: updated.studentId, guardianId: updated.guardianId, verified: parsed.data.verified },
+    });
+
+    res.json({ link: updated });
+  } catch (err) {
+    console.error('Verify guardian link failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui status verifikasi relasi wali-anak.' });
+  }
+});
+
 // ==================== M05: EMPLOYEES & TEACHER ASSIGNMENTS ====================
 backofficeRouter.get('/employees', requireMembership('employees:read'), async (req: AuthRequest, res) => {
   const tenantId = req.membership!.tenantId!;
@@ -650,17 +947,23 @@ backofficeRouter.get('/employees', requireMembership('employees:read'), async (r
     const clsMap = new Map(classRows.map((c) => [c.id, c.name]));
     const subMap = new Map(subjRows.map((s) => [s.id, s.name]));
 
+    const enrichedEmployees = empRows.map((emp) => ({
+      ...emp,
+      assignments: assignRows
+        .filter((a) => a.employeeId === emp.id)
+        .map((a) => ({
+          ...a,
+          className: clsMap.get(a.classId) ?? '-',
+          subjectName: subMap.get(a.subjectId) ?? '-',
+        })),
+    }));
+
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 'page', 50, 200);
+    const paged = paginateList(enrichedEmployees, page, limit);
+
     res.json({
-      employees: empRows.map((emp) => ({
-        ...emp,
-        assignments: assignRows
-          .filter((a) => a.employeeId === emp.id)
-          .map((a) => ({
-            ...a,
-            className: clsMap.get(a.classId) ?? '-',
-            subjectName: subMap.get(a.subjectId) ?? '-',
-          })),
-      })),
+      employees: paged.items,
+      pagination: paged.pagination,
       classes: classRows,
       subjects: subjRows,
     });
@@ -776,13 +1079,17 @@ backofficeRouter.get('/distribution', requireMembership('distribution:read'), as
       };
     });
 
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 'page', 50, 200);
+    const pagedDist = paginateList(enrichedDist, page, limit);
+
     res.json({
       items: itemRows,
       stockMovements: moveRows.map((m) => ({
         ...m,
         itemName: itemMap.get(m.itemId)?.name ?? '-',
       })),
-      distributions: enrichedDist,
+      distributions: pagedDist.items,
+      pagination: pagedDist.pagination,
       students: studentRows.map((s) => ({ ...s, className: enrMap.get(s.id) ?? '-' })),
       classRecap,
     });
@@ -840,6 +1147,54 @@ backofficeRouter.post('/items', requireMembership('distribution:write', true, tr
   }
 });
 
+const updateItemSchema = z.object({
+  code: z.string().min(2).max(24),
+  name: z.string().min(3).max(120),
+  category: z.enum(['buku', 'seragam']),
+  sizeVariant: z.string().min(1).max(40),
+  unitPrice: z.number().int().min(0),
+});
+
+backofficeRouter.patch('/items/:id', requireMembership('distribution:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const itemId = Number(req.params.id);
+  const parsed = updateItemSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'Data pembaruan barang inventori tidak valid.' });
+  }
+  try {
+    const [updated] = await db
+      .update(items)
+      .set({
+        code: parsed.data.code.trim(),
+        name: parsed.data.name.trim(),
+        category: parsed.data.category,
+        sizeVariant: parsed.data.sizeVariant.trim(),
+        unitPrice: parsed.data.unitPrice,
+      })
+      .where(and(eq(items.id, itemId), eq(items.tenantId, tenantId)))
+      .returning();
+
+    if (!updated) return res.status(404).json({ error: 'Barang tidak ditemukan.' });
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'ITEM_UPDATED',
+      entityType: 'item',
+      entityId: String(updated.id),
+      metadata: { code: updated.code, name: updated.name, unitPrice: updated.unitPrice },
+    });
+
+    res.json({ item: updated });
+  } catch (err) {
+    console.error('Update item failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui data barang.' });
+  }
+});
+
 const stockAdjustSchema = z.object({
   movementType: z.enum(['in', 'out']),
   quantity: z.number().int().positive(),
@@ -850,40 +1205,54 @@ backofficeRouter.post('/items/:id/stock', requireMembership('distribution:write'
   const tenantId = req.membership!.tenantId!;
   const itemId = Number(req.params.id);
   const parsed = stockAdjustSchema.safeParse(req.body);
-  if (!parsed.success || !Number.isInteger(itemId)) {
+  if (!parsed.success || !Number.isInteger(itemId) || itemId <= 0) {
     return res.status(400).json({ error: 'Data mutasi stok tidak valid.' });
   }
 
   try {
-    const [item] = await db
-      .select()
-      .from(items)
-      .where(and(eq(items.id, itemId), eq(items.tenantId, tenantId)))
-      .limit(1);
-    if (!item) return res.status(404).json({ error: 'Barang tidak ditemukan.' });
+    const nextQty = await db.transaction(async (tx) => {
+      const [item] = await tx
+        .select()
+        .from(items)
+        .where(and(eq(items.id, itemId), eq(items.tenantId, tenantId)))
+        .for('update')
+        .limit(1);
+      if (!item) throw new HttpError(404, 'Barang tidak ditemukan.');
 
-    const nextQty = parsed.data.movementType === 'in'
-      ? item.stockQty + parsed.data.quantity
-      : item.stockQty - parsed.data.quantity;
+      const computedQty =
+        parsed.data.movementType === 'in'
+          ? item.stockQty + parsed.data.quantity
+          : item.stockQty - parsed.data.quantity;
 
-    if (nextQty < 0) {
-      return res.status(400).json({
-        error: `Stok tidak mencukupi. Stok tersedia saat ini: ${item.stockQty}, permintaan keluar: ${parsed.data.quantity}.`,
+      if (computedQty < 0) {
+        throw new HttpError(
+          400,
+          `Stok tidak mencukupi. Stok tersedia saat ini: ${item.stockQty}, permintaan keluar: ${parsed.data.quantity}.`
+        );
+      }
+
+      await tx
+        .update(items)
+        .set({ stockQty: computedQty })
+        .where(and(eq(items.id, itemId), eq(items.tenantId, tenantId)));
+
+      await tx.insert(stockMovements).values({
+        tenantId,
+        itemId,
+        movementType: parsed.data.movementType,
+        quantity: parsed.data.quantity,
+        note: parsed.data.note.trim(),
+        recordedByUserId: req.dbUser!.id,
       });
-    }
 
-    await db.update(items).set({ stockQty: nextQty }).where(eq(items.id, itemId));
-    await db.insert(stockMovements).values({
-      tenantId,
-      itemId,
-      movementType: parsed.data.movementType,
-      quantity: parsed.data.quantity,
-      note: parsed.data.note,
-      recordedByUserId: req.dbUser!.id,
+      return computedQty;
     });
 
     res.json({ ok: true, stockQty: nextQty });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Stock adjustment failed:', err);
     res.status(500).json({ error: 'Gagal memperbarui stok barang.' });
   }
@@ -953,67 +1322,87 @@ backofficeRouter.post('/distributions/:id/handover', requireMembership('distribu
   const tenantId = req.membership!.tenantId!;
   const distId = Number(req.params.id);
   const parsed = handoverSchema.safeParse(req.body);
-  if (!parsed.success || !Number.isInteger(distId)) {
+  if (!parsed.success || !Number.isInteger(distId) || distId <= 0) {
     return res.status(400).json({ error: 'Data serah terima tidak valid.' });
   }
 
   try {
-    const [dist] = await db
-      .select()
-      .from(distributions)
-      .where(and(eq(distributions.id, distId), eq(distributions.tenantId, tenantId)))
-      .limit(1);
-    if (!dist) return res.status(404).json({ error: 'Alokasi distribusi tidak ditemukan.' });
+    const result = await db.transaction(async (tx) => {
+      // Lock distribution row first to serialize concurrent handovers on the same allocation
+      const [dist] = await tx
+        .select()
+        .from(distributions)
+        .where(and(eq(distributions.id, distId), eq(distributions.tenantId, tenantId)))
+        .for('update')
+        .limit(1);
+      if (!dist) throw new HttpError(404, 'Alokasi distribusi tidak ditemukan.');
 
-    const remainingAllocation = dist.allocatedQty - dist.takenQty;
-    if (parsed.data.quantity > remainingAllocation) {
-      return res.status(400).json({
-        error: `Jumlah serah terima (${parsed.data.quantity}) melebihi sisa alokasi siswa (${remainingAllocation}).`,
+      const remainingAllocation = dist.allocatedQty - dist.takenQty;
+      if (parsed.data.quantity > remainingAllocation) {
+        throw new HttpError(
+          400,
+          `Jumlah serah terima (${parsed.data.quantity}) melebihi sisa alokasi siswa (${remainingAllocation}).`
+        );
+      }
+
+      // Lock inventory item row and atomically guard against negative stock
+      const [item] = await tx
+        .select()
+        .from(items)
+        .where(and(eq(items.id, dist.itemId), eq(items.tenantId, tenantId)))
+        .for('update')
+        .limit(1);
+      if (!item) throw new HttpError(404, 'Barang tidak ditemukan.');
+
+      if (parsed.data.quantity > item.stockQty) {
+        throw new HttpError(
+          400,
+          `Stok "${item.name}" tidak mencukupi. Stok tersedia: ${item.stockQty}, dibutuhkan: ${parsed.data.quantity}. Tambah stok terlebih dahulu.`
+        );
+      }
+
+      const [updatedItem] = await tx
+        .update(items)
+        .set({ stockQty: sql`${items.stockQty} - ${parsed.data.quantity}` })
+        .where(
+          and(
+            eq(items.id, item.id),
+            eq(items.tenantId, tenantId),
+            sql`${items.stockQty} >= ${parsed.data.quantity}`
+          )
+        )
+        .returning({ id: items.id, stockQty: items.stockQty });
+
+      if (!updatedItem) {
+        throw new HttpError(409, 'Stok berubah secara bersamaan dan tidak mencukupi. Silakan muat ulang dan coba lagi.');
+      }
+
+      const nextTaken = dist.takenQty + parsed.data.quantity;
+      const nextStatus = nextTaken >= dist.allocatedQty ? 'completed' : 'partial';
+
+      await tx.insert(stockMovements).values({
+        tenantId,
+        itemId: item.id,
+        movementType: 'out',
+        quantity: parsed.data.quantity,
+        note: `Serah terima distribusi #${dist.id} (${parsed.data.officerName.trim()}) — ${parsed.data.receiptNote.trim()}`,
+        recordedByUserId: req.dbUser!.id,
       });
-    }
 
-    const [item] = await db
-      .select()
-      .from(items)
-      .where(and(eq(items.id, dist.itemId), eq(items.tenantId, tenantId)))
-      .limit(1);
-    if (!item) return res.status(404).json({ error: 'Barang tidak ditemukan.' });
+      await tx
+        .update(distributions)
+        .set({
+          takenQty: nextTaken,
+          status: nextStatus,
+          lastTakenAt: new Date(),
+          officerName: parsed.data.officerName.trim(),
+          receiptNote: parsed.data.receiptNote.trim(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(distributions.id, dist.id), eq(distributions.tenantId, tenantId)));
 
-    // Strict PDD §06 Business Rule: distribution cannot exceed available stock!
-    if (parsed.data.quantity > item.stockQty) {
-      return res.status(400).json({
-        error: `Stok "${item.name}" tidak mencukupi. Stok tersedia: ${item.stockQty}, dibutuhkan: ${parsed.data.quantity}. Tambah stok terlebih dahulu.`,
-      });
-    }
-
-    const nextTaken = dist.takenQty + parsed.data.quantity;
-    const nextStatus = nextTaken >= dist.allocatedQty ? 'completed' : 'partial';
-
-    await db
-      .update(items)
-      .set({ stockQty: item.stockQty - parsed.data.quantity })
-      .where(eq(items.id, item.id));
-
-    await db.insert(stockMovements).values({
-      tenantId,
-      itemId: item.id,
-      movementType: 'out',
-      quantity: parsed.data.quantity,
-      note: `Serah terima distribusi #${dist.id} (${parsed.data.officerName}) — ${parsed.data.receiptNote}`,
-      recordedByUserId: req.dbUser!.id,
+      return { distId: dist.id, itemId: item.id, nextTaken, nextStatus };
     });
-
-    await db
-      .update(distributions)
-      .set({
-        takenQty: nextTaken,
-        status: nextStatus,
-        lastTakenAt: new Date(),
-        officerName: parsed.data.officerName,
-        receiptNote: parsed.data.receiptNote,
-        updatedAt: new Date(),
-      })
-      .where(eq(distributions.id, dist.id));
 
     await writeAuditLog({
       tenantId,
@@ -1022,13 +1411,21 @@ backofficeRouter.post('/distributions/:id/handover', requireMembership('distribu
       actorRole: req.membership!.role,
       action: 'DISTRIBUTION_HANDOVER',
       entityType: 'distribution',
-      entityId: String(dist.id),
-      reason: parsed.data.receiptNote,
-      metadata: { itemId: item.id, quantity: parsed.data.quantity, newTakenQty: nextTaken, newStatus: nextStatus },
+      entityId: String(result.distId),
+      reason: parsed.data.receiptNote.trim(),
+      metadata: {
+        itemId: result.itemId,
+        quantity: parsed.data.quantity,
+        newTakenQty: result.nextTaken,
+        newStatus: result.nextStatus,
+      },
     });
 
-    res.json({ ok: true, takenQty: nextTaken, status: nextStatus });
+    res.json({ ok: true, takenQty: result.nextTaken, status: result.nextStatus });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Distribution handover failed:', err);
     res.status(500).json({ error: 'Gagal mencatat serah terima barang.' });
   }
@@ -1073,7 +1470,7 @@ backofficeRouter.get('/billing', requireMembership('billing:read'), async (req: 
       };
     });
 
-    const enrichedPayments = payRows.map((pay) => {
+    const enrichedPayments = payRows.map(({ proofFileData, ...pay }) => {
       const st = stMap.get(pay.studentId);
       const cls = enrMap.get(pay.studentId);
       const allocs = allocRows
@@ -1085,6 +1482,7 @@ backofficeRouter.get('/billing', requireMembership('billing:read'), async (req: 
         }));
       return {
         ...pay,
+        hasProofFile: Boolean(proofFileData && pay.proofFileMime),
         studentName: st?.fullName ?? '-',
         studentNis: st?.nis ?? '-',
         className: cls?.name ?? '-',
@@ -1092,9 +1490,18 @@ backofficeRouter.get('/billing', requireMembership('billing:read'), async (req: 
       };
     });
 
+    const invPageParams = parsePagination(req.query as Record<string, unknown>, 'invoicePage', 50, 200);
+    const payPageParams = parsePagination(req.query as Record<string, unknown>, 'paymentPage', 50, 200);
+    const pagedInvoices = paginateList(enrichedInvoices, invPageParams.page, invPageParams.limit);
+    const pagedPayments = paginateList(enrichedPayments, payPageParams.page, payPageParams.limit);
+
     res.json({
-      invoices: enrichedInvoices,
-      payments: enrichedPayments,
+      invoices: pagedInvoices.items,
+      payments: pagedPayments.items,
+      pagination: {
+        invoices: pagedInvoices.pagination,
+        payments: pagedPayments.pagination,
+      },
       classes: classRows,
       students: studentRows.filter((s) => s.status === 'active').map((s) => ({
         ...s,
@@ -1110,6 +1517,41 @@ backofficeRouter.get('/billing', requireMembership('billing:read'), async (req: 
   } catch (err) {
     console.error('Fetch billing failed:', err);
     res.status(500).json({ error: 'Gagal memuat data keuangan sekolah.' });
+  }
+});
+
+// Authenticated transfer proof preview for Treasurer / School Backoffice (strictly tenant-scoped)
+backofficeRouter.get('/payments/:id/proof', requireMembership('billing:read'), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const paymentId = Number(req.params.id);
+  if (!Number.isInteger(paymentId) || paymentId <= 0) {
+    return res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+  }
+
+  try {
+    const [pay] = await db
+      .select()
+      .from(payments)
+      .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
+      .limit(1);
+
+    if (!pay) {
+      return res.status(404).json({ error: 'Pembayaran tidak ditemukan pada sekolah ini.' });
+    }
+    if (!pay.proofFileData || !pay.proofFileMime) {
+      return res.status(404).json({ error: 'File bukti transfer tidak tersedia untuk pembayaran ini.' });
+    }
+
+    const buffer = Buffer.from(pay.proofFileData, 'base64');
+    const safeName = (pay.proofFileName || `bukti-${pay.receiptNumber}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    res.setHeader('Content-Type', pay.proofFileMime);
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Fetch backoffice payment proof failed:', err);
+    res.status(500).json({ error: 'Gagal memuat file bukti transfer.' });
   }
 });
 
@@ -1193,16 +1635,15 @@ backofficeRouter.post('/invoices/generate', requireMembership('billing:generate'
 
     const netAmount = d.grossAmount - d.discountAmount;
     const status = computeInvoiceStatus({ netAmount, paidAmount: 0, dueDate: d.dueDate });
-    const stamp = Date.now().toString().slice(-4);
 
     const createdInvoices = await db
       .insert(invoices)
       .values(
-        toCreateStudentIds.map((studentId, idx) => ({
+        toCreateStudentIds.map((studentId) => ({
           tenantId,
           studentId,
           academicYearId: ay.id,
-          invoiceNumber: `INV-${d.periodMonth.replace('-', '')}-${stamp}${idx + 1}`,
+          invoiceNumber: generateUniqueCode('INV'),
           billingType: d.billingType,
           periodMonth: d.periodMonth,
           title: d.title,
@@ -1269,81 +1710,93 @@ backofficeRouter.post('/payments/record', requireMembership('billing:verify_paym
   }
   const d = parsed.data;
 
+  // Reject duplicate invoiceIds in allocations payload to prevent self-overcredit
+  const uniqueInvIds = Array.from(new Set(d.allocations.map((a) => a.invoiceId)));
+  if (uniqueInvIds.length !== d.allocations.length) {
+    return res.status(400).json({ error: 'Alokasi tidak boleh mencantumkan tagihan yang sama lebih dari satu kali.' });
+  }
+
   try {
-    const invIds = d.allocations.map((a) => a.invoiceId);
-    const targetInvoices = await db
-      .select()
-      .from(invoices)
-      .where(and(eq(invoices.tenantId, tenantId), eq(invoices.studentId, d.studentId), inArray(invoices.id, invIds)));
-
-    if (targetInvoices.length !== invIds.length) {
-      return res.status(400).json({ error: 'Salah satu tagihan tujuan tidak ditemukan atau bukan milik siswa tersebut.' });
-    }
-
-    // Validate allocation does not exceed each invoice remaining balance
-    for (const alloc of d.allocations) {
-      const inv = targetInvoices.find((i) => i.id === alloc.invoiceId)!;
-      if (inv.status === 'cancelled') {
-        return res.status(400).json({ error: `Tagihan ${inv.invoiceNumber} sudah dibatalkan.` });
-      }
-      const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
-      if (alloc.allocatedAmount > remaining) {
-        return res.status(400).json({
-          error: `Alokasi Rp${alloc.allocatedAmount.toLocaleString('id-ID')} melebihi sisa tagihan ${inv.invoiceNumber} (Rp${remaining.toLocaleString('id-ID')}).`,
-        });
-      }
-    }
-
-    const totalAmount = d.allocations.reduce((acc, a) => acc + a.allocatedAmount, 0);
     const [profile] = await db.select().from(schoolProfiles).where(eq(schoolProfiles.tenantId, tenantId)).limit(1);
     const prefix = profile?.receiptPrefix || 'KWT';
-    const receiptNumber = `${prefix}-${Date.now().toString().slice(-6)}`;
+    const receiptNumber = generateUniqueCode(prefix);
 
-    const status = d.verifyImmediately ? 'verified' : 'pending_verification';
+    const { createdPayment, totalAmount } = await db.transaction(async (tx) => {
+      // Lock target invoice rows in deterministic order to avoid deadlocks and race conditions
+      const sortedInvIds = [...uniqueInvIds].sort((a, b) => a - b);
+      const targetInvoices = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.tenantId, tenantId), eq(invoices.studentId, d.studentId), inArray(invoices.id, sortedInvIds)))
+        .for('update');
 
-    const [createdPayment] = await db
-      .insert(payments)
-      .values({
-        tenantId,
-        studentId: d.studentId,
-        receiptNumber,
-        method: d.method,
-        amount: totalAmount,
-        paymentDate: d.paymentDate,
-        proofReference: d.proofReference || (d.method === 'cash' ? 'TUNAI-BENDAHARA' : 'TRANSFER-MANUAL'),
-        payerNote: d.payerNote,
-        status,
-        recordedByUserId: req.dbUser!.id,
-        verifiedByUserId: d.verifyImmediately ? req.dbUser!.id : null,
-        verifiedAt: d.verifyImmediately ? new Date() : null,
-      })
-      .returning();
+      if (targetInvoices.length !== sortedInvIds.length) {
+        throw new HttpError(400, 'Salah satu tagihan tujuan tidak ditemukan atau bukan milik siswa tersebut.');
+      }
 
-    await db.insert(paymentAllocations).values(
-      d.allocations.map((a) => ({
-        tenantId,
-        paymentId: createdPayment.id,
-        invoiceId: a.invoiceId,
-        allocatedAmount: a.allocatedAmount,
-      }))
-    );
-
-    // Only verified payments reduce invoice balance!
-    if (d.verifyImmediately) {
       for (const alloc of d.allocations) {
         const inv = targetInvoices.find((i) => i.id === alloc.invoiceId)!;
-        const nextPaid = inv.paidAmount + alloc.allocatedAmount;
-        const nextStatus = computeInvoiceStatus({
-          netAmount: inv.netAmount,
-          paidAmount: nextPaid,
-          dueDate: inv.dueDate,
-        });
-        await db
-          .update(invoices)
-          .set({ paidAmount: nextPaid, status: nextStatus, updatedAt: new Date() })
-          .where(eq(invoices.id, inv.id));
+        if (inv.status === 'cancelled') {
+          throw new HttpError(400, `Tagihan ${inv.invoiceNumber} sudah dibatalkan.`);
+        }
+        const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
+        if (alloc.allocatedAmount > remaining) {
+          throw new HttpError(
+            400,
+            `Alokasi Rp${alloc.allocatedAmount.toLocaleString('id-ID')} melebihi sisa tagihan ${inv.invoiceNumber} (Rp${remaining.toLocaleString('id-ID')}).`
+          );
+        }
       }
-    }
+
+      const computedTotal = d.allocations.reduce((acc, a) => acc + a.allocatedAmount, 0);
+      const status = d.verifyImmediately ? 'verified' : 'pending_verification';
+
+      const [paymentRow] = await tx
+        .insert(payments)
+        .values({
+          tenantId,
+          studentId: d.studentId,
+          receiptNumber,
+          method: d.method,
+          amount: computedTotal,
+          paymentDate: d.paymentDate,
+          proofReference: d.proofReference || (d.method === 'cash' ? 'TUNAI-BENDAHARA' : 'TRANSFER-MANUAL'),
+          payerNote: d.payerNote,
+          status,
+          recordedByUserId: req.dbUser!.id,
+          verifiedByUserId: d.verifyImmediately ? req.dbUser!.id : null,
+          verifiedAt: d.verifyImmediately ? new Date() : null,
+        })
+        .returning();
+
+      await tx.insert(paymentAllocations).values(
+        d.allocations.map((a) => ({
+          tenantId,
+          paymentId: paymentRow.id,
+          invoiceId: a.invoiceId,
+          allocatedAmount: a.allocatedAmount,
+        }))
+      );
+
+      // Only verified payments reduce invoice balance!
+      if (d.verifyImmediately) {
+        for (const alloc of d.allocations) {
+          const inv = targetInvoices.find((i) => i.id === alloc.invoiceId)!;
+          const nextPaid = inv.paidAmount + alloc.allocatedAmount;
+          const nextStatus = computeInvoiceStatus({
+            netAmount: inv.netAmount,
+            paidAmount: nextPaid,
+            dueDate: inv.dueDate,
+          });
+          await tx
+            .update(invoices)
+            .set({ paidAmount: nextPaid, status: nextStatus, updatedAt: new Date() })
+            .where(and(eq(invoices.id, inv.id), eq(invoices.tenantId, tenantId)));
+        }
+      }
+
+      return { createdPayment: paymentRow, totalAmount: computedTotal };
+    });
 
     await writeAuditLog({
       tenantId,
@@ -1356,8 +1809,12 @@ backofficeRouter.post('/payments/record', requireMembership('billing:verify_paym
       metadata: { receiptNumber, method: d.method, totalAmount, allocations: d.allocations },
     });
 
-    res.status(201).json({ payment: createdPayment });
+    const { proofFileData: _omit, ...safePayment } = createdPayment;
+    res.status(201).json({ payment: { ...safePayment, hasProofFile: false } });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Record payment failed:', err);
     res.status(500).json({ error: 'Gagal mencatat pembayaran manual.' });
   }
@@ -1366,71 +1823,105 @@ backofficeRouter.post('/payments/record', requireMembership('billing:verify_paym
 backofficeRouter.post('/payments/:id/verify', requireMembership('billing:verify_payment', true, true), async (req: AuthRequest, res) => {
   const tenantId = req.membership!.tenantId!;
   const paymentId = Number(req.params.id);
-  if (!Number.isInteger(paymentId)) return res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+  if (!Number.isInteger(paymentId) || paymentId <= 0) {
+    return res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+  }
 
   try {
-    const [pay] = await db
-      .select()
-      .from(payments)
-      .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
-      .limit(1);
-    if (!pay) return res.status(404).json({ error: 'Pembayaran tidak ditemukan.' });
-    if (pay.status !== 'pending_verification') {
-      return res.status(400).json({ error: `Pembayaran berstatus "${pay.status}", tidak dapat diverifikasi.` });
-    }
-
-    const allocs = await db
-      .select()
-      .from(paymentAllocations)
-      .where(and(eq(paymentAllocations.tenantId, tenantId), eq(paymentAllocations.paymentId, pay.id)));
-
-    for (const alloc of allocs) {
-      const [inv] = await db
+    const verifiedPay = await db.transaction(async (tx) => {
+      // Lock payment row atomically so concurrent verify requests cannot double-credit
+      const [pay] = await tx
         .select()
-        .from(invoices)
-        .where(and(eq(invoices.id, alloc.invoiceId), eq(invoices.tenantId, tenantId)))
+        .from(payments)
+        .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
+        .for('update')
         .limit(1);
-      if (!inv) continue;
-      const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
-      if (alloc.allocatedAmount > remaining) {
-        return res.status(400).json({
-          error: `Verifikasi gagal: alokasi ke ${inv.invoiceNumber} melebihi sisa saldo (Rp${remaining.toLocaleString('id-ID')}).`,
+      if (!pay) throw new HttpError(404, 'Pembayaran tidak ditemukan.');
+      if (pay.status !== 'pending_verification') {
+        throw new HttpError(409, `Pembayaran berstatus "${pay.status}", tidak dapat diverifikasi ulang.`);
+      }
+
+      const allocs = await tx
+        .select()
+        .from(paymentAllocations)
+        .where(and(eq(paymentAllocations.tenantId, tenantId), eq(paymentAllocations.paymentId, pay.id)));
+
+      // Lock all affected invoices before crediting
+      const allocInvIds = Array.from(new Set(allocs.map((a) => a.invoiceId))).sort((a, b) => a - b);
+      const lockedInvoices = allocInvIds.length
+        ? await tx
+            .select()
+            .from(invoices)
+            .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.id, allocInvIds)))
+            .for('update')
+        : [];
+      const invMap = new Map(lockedInvoices.map((i) => [i.id, i]));
+
+      for (const alloc of allocs) {
+        const inv = invMap.get(alloc.invoiceId);
+        if (!inv) {
+          throw new HttpError(404, 'Tagihan tujuan alokasi tidak ditemukan.');
+        }
+        if (inv.status === 'cancelled') {
+          throw new HttpError(400, `Verifikasi gagal: tagihan ${inv.invoiceNumber} telah dibatalkan.`);
+        }
+        const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
+        if (alloc.allocatedAmount > remaining) {
+          throw new HttpError(
+            400,
+            `Verifikasi gagal: alokasi ke ${inv.invoiceNumber} melebihi sisa saldo (Rp${remaining.toLocaleString('id-ID')}).`
+          );
+        }
+        const nextPaid = inv.paidAmount + alloc.allocatedAmount;
+        const nextStatus = computeInvoiceStatus({
+          netAmount: inv.netAmount,
+          paidAmount: nextPaid,
+          dueDate: inv.dueDate,
+        });
+        await tx
+          .update(invoices)
+          .set({ paidAmount: nextPaid, status: nextStatus, updatedAt: new Date() })
+          .where(and(eq(invoices.id, inv.id), eq(invoices.tenantId, tenantId)));
+        inv.paidAmount = nextPaid;
+        inv.status = nextStatus;
+      }
+
+      const [updatedPay] = await tx
+        .update(payments)
+        .set({ status: 'verified', verifiedByUserId: req.dbUser!.id, verifiedAt: new Date() })
+        .where(
+          and(
+            eq(payments.id, pay.id),
+            eq(payments.tenantId, tenantId),
+            eq(payments.status, 'pending_verification')
+          )
+        )
+        .returning({ id: payments.id, receiptNumber: payments.receiptNumber, amount: payments.amount, studentId: payments.studentId });
+
+      if (!updatedPay) {
+        throw new HttpError(409, 'Pembayaran sudah diproses oleh petugas lain.');
+      }
+
+      // Notify linked verified guardians privately inside transaction
+      const links = await tx
+        .select()
+        .from(studentGuardians)
+        .where(and(eq(studentGuardians.tenantId, tenantId), eq(studentGuardians.studentId, pay.studentId)));
+      for (const link of links) {
+        if (!link.verifiedAt) continue;
+        await tx.insert(notifications).values({
+          tenantId,
+          targetType: 'guardian',
+          targetGuardianId: link.guardianId,
+          category: 'payment_status',
+          title: `Pembayaran Diverifikasi — ${pay.receiptNumber}`,
+          message: `Pembayaran sebesar Rp${pay.amount.toLocaleString('id-ID')} telah diverifikasi oleh bendahara. Kuitansi digital kini tersedia.`,
+          createdByUserId: req.dbUser!.id,
         });
       }
-      const nextPaid = inv.paidAmount + alloc.allocatedAmount;
-      const nextStatus = computeInvoiceStatus({
-        netAmount: inv.netAmount,
-        paidAmount: nextPaid,
-        dueDate: inv.dueDate,
-      });
-      await db
-        .update(invoices)
-        .set({ paidAmount: nextPaid, status: nextStatus, updatedAt: new Date() })
-        .where(eq(invoices.id, inv.id));
-    }
 
-    await db
-      .update(payments)
-      .set({ status: 'verified', verifiedByUserId: req.dbUser!.id, verifiedAt: new Date() })
-      .where(eq(payments.id, pay.id));
-
-    // Notify linked verified guardians privately
-    const links = await db
-      .select()
-      .from(studentGuardians)
-      .where(and(eq(studentGuardians.tenantId, tenantId), eq(studentGuardians.studentId, pay.studentId)));
-    for (const link of links) {
-      if (!link.verifiedAt) continue;
-      await db.insert(notifications).values({
-        tenantId,
-        targetType: 'guardian',
-        targetGuardianId: link.guardianId,
-        category: 'payment_status',
-        title: `Pembayaran Diverifikasi — ${pay.receiptNumber}`,
-        message: `Pembayaran sebesar Rp${pay.amount.toLocaleString('id-ID')} telah diverifikasi oleh bendahara. Kuitansi digital kini tersedia.`,
-        createdByUserId: req.dbUser!.id,
-      });
-    }
+      return updatedPay;
+    });
 
     await writeAuditLog({
       tenantId,
@@ -1439,12 +1930,15 @@ backofficeRouter.post('/payments/:id/verify', requireMembership('billing:verify_
       actorRole: req.membership!.role,
       action: 'PAYMENT_VERIFIED',
       entityType: 'payment',
-      entityId: String(pay.id),
-      metadata: { receiptNumber: pay.receiptNumber, amount: pay.amount },
+      entityId: String(verifiedPay.id),
+      metadata: { receiptNumber: verifiedPay.receiptNumber, amount: verifiedPay.amount },
     });
 
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Verify payment failed:', err);
     res.status(500).json({ error: 'Gagal memverifikasi pembayaran.' });
   }
@@ -1458,42 +1952,58 @@ backofficeRouter.post('/payments/:id/reject', requireMembership('billing:verify_
   const tenantId = req.membership!.tenantId!;
   const paymentId = Number(req.params.id);
   const parsed = reasonSchema.safeParse(req.body);
-  if (!parsed.success || !Number.isInteger(paymentId)) {
+  if (!parsed.success || !Number.isInteger(paymentId) || paymentId <= 0) {
     return res.status(400).json({ error: parsed.success ? 'ID tidak valid.' : parsed.error.issues[0]?.message });
   }
 
   try {
-    const [pay] = await db
-      .select()
-      .from(payments)
-      .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
-      .limit(1);
-    if (!pay) return res.status(404).json({ error: 'Pembayaran tidak ditemukan.' });
-    if (pay.status !== 'pending_verification') {
-      return res.status(400).json({ error: 'Hanya bukti berstatus Pending Verification yang dapat ditolak.' });
-    }
+    const rejectedPay = await db.transaction(async (tx) => {
+      const [pay] = await tx
+        .select()
+        .from(payments)
+        .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
+        .for('update')
+        .limit(1);
+      if (!pay) throw new HttpError(404, 'Pembayaran tidak ditemukan.');
+      if (pay.status !== 'pending_verification') {
+        throw new HttpError(409, 'Hanya bukti berstatus Pending Verification yang dapat ditolak.');
+      }
 
-    await db
-      .update(payments)
-      .set({ status: 'rejected', rejectionReason: parsed.data.reason.trim() })
-      .where(eq(payments.id, pay.id));
+      const [updatedPay] = await tx
+        .update(payments)
+        .set({ status: 'rejected', rejectionReason: parsed.data.reason.trim() })
+        .where(
+          and(
+            eq(payments.id, pay.id),
+            eq(payments.tenantId, tenantId),
+            eq(payments.status, 'pending_verification')
+          )
+        )
+        .returning({ id: payments.id, receiptNumber: payments.receiptNumber, amount: payments.amount, studentId: payments.studentId });
 
-    const links = await db
-      .select()
-      .from(studentGuardians)
-      .where(and(eq(studentGuardians.tenantId, tenantId), eq(studentGuardians.studentId, pay.studentId)));
-    for (const link of links) {
-      if (!link.verifiedAt) continue;
-      await db.insert(notifications).values({
-        tenantId,
-        targetType: 'guardian',
-        targetGuardianId: link.guardianId,
-        category: 'payment_status',
-        title: `Bukti Transfer Ditolak — ${pay.receiptNumber}`,
-        message: `Alasan bendahara: ${parsed.data.reason.trim()}. Silakan ajukan ulang bukti transfer yang valid di Portal Wali.`,
-        createdByUserId: req.dbUser!.id,
-      });
-    }
+      if (!updatedPay) {
+        throw new HttpError(409, 'Status pembayaran sudah berubah. Muat ulang halaman.');
+      }
+
+      const links = await tx
+        .select()
+        .from(studentGuardians)
+        .where(and(eq(studentGuardians.tenantId, tenantId), eq(studentGuardians.studentId, pay.studentId)));
+      for (const link of links) {
+        if (!link.verifiedAt) continue;
+        await tx.insert(notifications).values({
+          tenantId,
+          targetType: 'guardian',
+          targetGuardianId: link.guardianId,
+          category: 'payment_status',
+          title: `Bukti Transfer Ditolak — ${pay.receiptNumber}`,
+          message: `Alasan bendahara: ${parsed.data.reason.trim()}. Silakan ajukan ulang bukti transfer yang valid di Portal Wali.`,
+          createdByUserId: req.dbUser!.id,
+        });
+      }
+
+      return updatedPay;
+    });
 
     await writeAuditLog({
       tenantId,
@@ -1502,13 +2012,16 @@ backofficeRouter.post('/payments/:id/reject', requireMembership('billing:verify_
       actorRole: req.membership!.role,
       action: 'PAYMENT_REJECTED',
       entityType: 'payment',
-      entityId: String(pay.id),
+      entityId: String(rejectedPay.id),
       reason: parsed.data.reason.trim(),
-      metadata: { receiptNumber: pay.receiptNumber, amount: pay.amount },
+      metadata: { receiptNumber: rejectedPay.receiptNumber, amount: rejectedPay.amount },
     });
 
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Reject payment failed:', err);
     res.status(500).json({ error: 'Gagal menolak bukti pembayaran.' });
   }
@@ -1518,55 +2031,79 @@ backofficeRouter.post('/payments/:id/reverse', requireMembership('billing:revers
   const tenantId = req.membership!.tenantId!;
   const paymentId = Number(req.params.id);
   const parsed = reasonSchema.safeParse(req.body);
-  if (!parsed.success || !Number.isInteger(paymentId)) {
+  if (!parsed.success || !Number.isInteger(paymentId) || paymentId <= 0) {
     return res.status(400).json({ error: parsed.success ? 'ID tidak valid.' : parsed.error.issues[0]?.message });
   }
 
   try {
-    const [pay] = await db
-      .select()
-      .from(payments)
-      .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
-      .limit(1);
-    if (!pay) return res.status(404).json({ error: 'Pembayaran tidak ditemukan.' });
-    if (pay.status !== 'verified') {
-      return res.status(400).json({ error: 'Hanya pembayaran terverifikasi yang dapat dikoreksi melalui reversal.' });
-    }
-
-    const allocs = await db
-      .select()
-      .from(paymentAllocations)
-      .where(and(eq(paymentAllocations.tenantId, tenantId), eq(paymentAllocations.paymentId, pay.id)));
-
-    for (const alloc of allocs) {
-      const [inv] = await db
+    const reversedPay = await db.transaction(async (tx) => {
+      const [pay] = await tx
         .select()
-        .from(invoices)
-        .where(and(eq(invoices.id, alloc.invoiceId), eq(invoices.tenantId, tenantId)))
+        .from(payments)
+        .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
+        .for('update')
         .limit(1);
-      if (!inv) continue;
-      const restoredPaid = Math.max(0, inv.paidAmount - alloc.allocatedAmount);
-      const nextStatus = computeInvoiceStatus({
-        netAmount: inv.netAmount,
-        paidAmount: restoredPaid,
-        dueDate: inv.dueDate,
-        currentStatus: inv.status,
-      });
-      await db
-        .update(invoices)
-        .set({ paidAmount: restoredPaid, status: nextStatus, updatedAt: new Date() })
-        .where(eq(invoices.id, inv.id));
-    }
+      if (!pay) throw new HttpError(404, 'Pembayaran tidak ditemukan.');
+      if (pay.status !== 'verified') {
+        throw new HttpError(409, 'Hanya pembayaran terverifikasi yang dapat dikoreksi melalui reversal.');
+      }
 
-    await db
-      .update(payments)
-      .set({
-        status: 'reversed',
-        reversalReason: parsed.data.reason.trim(),
-        reversedAt: new Date(),
-        reversedByUserId: req.dbUser!.id,
-      })
-      .where(eq(payments.id, pay.id));
+      const allocs = await tx
+        .select()
+        .from(paymentAllocations)
+        .where(and(eq(paymentAllocations.tenantId, tenantId), eq(paymentAllocations.paymentId, pay.id)));
+
+      const allocInvIds = Array.from(new Set(allocs.map((a) => a.invoiceId))).sort((a, b) => a - b);
+      const lockedInvoices = allocInvIds.length
+        ? await tx
+            .select()
+            .from(invoices)
+            .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.id, allocInvIds)))
+            .for('update')
+        : [];
+      const invMap = new Map(lockedInvoices.map((i) => [i.id, i]));
+
+      for (const alloc of allocs) {
+        const inv = invMap.get(alloc.invoiceId);
+        if (!inv) continue;
+        const restoredPaid = Math.max(0, inv.paidAmount - alloc.allocatedAmount);
+        const nextStatus = computeInvoiceStatus({
+          netAmount: inv.netAmount,
+          paidAmount: restoredPaid,
+          dueDate: inv.dueDate,
+          currentStatus: inv.status,
+        });
+        await tx
+          .update(invoices)
+          .set({ paidAmount: restoredPaid, status: nextStatus, updatedAt: new Date() })
+          .where(and(eq(invoices.id, inv.id), eq(invoices.tenantId, tenantId)));
+        inv.paidAmount = restoredPaid;
+        inv.status = nextStatus;
+      }
+
+      const [updatedPay] = await tx
+        .update(payments)
+        .set({
+          status: 'reversed',
+          reversalReason: parsed.data.reason.trim(),
+          reversedAt: new Date(),
+          reversedByUserId: req.dbUser!.id,
+        })
+        .where(
+          and(
+            eq(payments.id, pay.id),
+            eq(payments.tenantId, tenantId),
+            eq(payments.status, 'verified')
+          )
+        )
+        .returning({ id: payments.id, receiptNumber: payments.receiptNumber, amount: payments.amount });
+
+      if (!updatedPay) {
+        throw new HttpError(409, 'Pembayaran sudah di-reversal sebelumnya.');
+      }
+
+      return updatedPay;
+    });
 
     await writeAuditLog({
       tenantId,
@@ -1575,13 +2112,16 @@ backofficeRouter.post('/payments/:id/reverse', requireMembership('billing:revers
       actorRole: req.membership!.role,
       action: 'PAYMENT_REVERSED',
       entityType: 'payment',
-      entityId: String(pay.id),
+      entityId: String(reversedPay.id),
       reason: parsed.data.reason.trim(),
-      metadata: { receiptNumber: pay.receiptNumber, amount: pay.amount },
+      metadata: { receiptNumber: reversedPay.receiptNumber, amount: reversedPay.amount },
     });
 
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Reverse payment failed:', err);
     res.status(500).json({ error: 'Gagal memproses reversal pembayaran.' });
   }
@@ -1842,5 +2382,278 @@ backofficeRouter.post('/support-tickets', requireMembership('dashboard:view', tr
   } catch (err) {
     console.error('Create support ticket failed:', err);
     res.status(500).json({ error: 'Gagal mengirim tiket dukungan.' });
+  }
+});
+
+// ==================== M02: SCHOOL ADMIN MEMBERSHIP MANAGEMENT ====================
+const ASSIGNABLE_SCHOOL_ROLES = [
+  'school_admin',
+  'principal',
+  'tu_staff',
+  'treasurer',
+  'distribution_officer',
+  'teacher',
+  'student',
+  'parent',
+] as const;
+
+backofficeRouter.get('/memberships', requireMembership('settings:write'), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  try {
+    const [rows, empRows, studentRows, guardianRows] = await Promise.all([
+      db
+        .select({
+          membership: tenantMemberships,
+          user: {
+            id: users.id,
+            uid: users.uid,
+            email: users.email,
+            displayName: users.displayName,
+          },
+        })
+        .from(tenantMemberships)
+        .innerJoin(users, eq(tenantMemberships.userId, users.id))
+        .where(eq(tenantMemberships.tenantId, tenantId))
+        .orderBy(desc(tenantMemberships.createdAt)),
+      db.select({ id: employees.id, fullName: employees.fullName, position: employees.position }).from(employees).where(eq(employees.tenantId, tenantId)),
+      db.select({ id: students.id, fullName: students.fullName, nis: students.nis }).from(students).where(eq(students.tenantId, tenantId)),
+      db.select({ id: guardians.id, fullName: guardians.fullName, email: guardians.email }).from(guardians).where(eq(guardians.tenantId, tenantId)),
+    ]);
+
+    const empMap = new Map(empRows.map((e) => [e.id, e]));
+    const stMap = new Map(studentRows.map((s) => [s.id, s]));
+    const grdMap = new Map(guardianRows.map((g) => [g.id, g]));
+
+    const { page, limit } = parsePagination(req.query as Record<string, unknown>, 'page', 50, 200);
+    const enriched = rows.map(({ membership, user }) => ({
+      id: membership.id,
+      userId: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      isPendingInvite: user.uid.startsWith('pending:'),
+      role: membership.role,
+      roleDisplayName: getRoleDisplayName(membership.role),
+      label: membership.label,
+      isActive: membership.isActive,
+      isCurrentSession: membership.id === req.membership!.id,
+      employeeId: membership.employeeId,
+      studentId: membership.studentId,
+      guardianId: membership.guardianId,
+      linkedEntityName: membership.employeeId
+        ? empMap.get(membership.employeeId)?.fullName ?? null
+        : membership.studentId
+          ? stMap.get(membership.studentId)?.fullName ?? null
+          : membership.guardianId
+            ? grdMap.get(membership.guardianId)?.fullName ?? null
+            : null,
+      createdAt: membership.createdAt,
+    }));
+
+    const paged = paginateList(enriched, page, limit);
+
+    res.json({
+      memberships: paged.items,
+      pagination: paged.pagination,
+      employees: empRows,
+      students: studentRows,
+      guardians: guardianRows,
+    });
+  } catch (err) {
+    console.error('Fetch memberships failed:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar akses & keanggotaan sekolah.' });
+  }
+});
+
+const inviteMembershipSchema = z.object({
+  email: z.string().email('Alamat email tidak valid').max(160),
+  displayName: z.string().min(2).max(120).optional(),
+  role: z.enum(ASSIGNABLE_SCHOOL_ROLES),
+  label: z.string().max(120).optional(),
+  employeeId: z.number().int().positive().nullable().optional(),
+  studentId: z.number().int().positive().nullable().optional(),
+  guardianId: z.number().int().positive().nullable().optional(),
+});
+
+backofficeRouter.post('/memberships', requireMembership('settings:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const parsed = inviteMembershipSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Data undangan keanggotaan tidak valid.' });
+  }
+  const d = parsed.data;
+  const normalizedEmail = d.email.trim().toLowerCase();
+
+  try {
+    // Verify linked entity belongs to the exact same tenant
+    if (d.employeeId) {
+      const [emp] = await db
+        .select({ id: employees.id })
+        .from(employees)
+        .where(and(eq(employees.id, d.employeeId), eq(employees.tenantId, tenantId)))
+        .limit(1);
+      if (!emp) return res.status(404).json({ error: 'Pegawai yang dihubungkan tidak ditemukan pada sekolah ini.' });
+    }
+    if (d.studentId) {
+      const [st] = await db
+        .select({ id: students.id })
+        .from(students)
+        .where(and(eq(students.id, d.studentId), eq(students.tenantId, tenantId)))
+        .limit(1);
+      if (!st) return res.status(404).json({ error: 'Siswa yang dihubungkan tidak ditemukan pada sekolah ini.' });
+    }
+    if (d.guardianId) {
+      const [grd] = await db
+        .select({ id: guardians.id })
+        .from(guardians)
+        .where(and(eq(guardians.id, d.guardianId), eq(guardians.tenantId, tenantId)))
+        .limit(1);
+      if (!grd) return res.status(404).json({ error: 'Wali murid yang dihubungkan tidak ditemukan pada sekolah ini.' });
+    }
+
+    const [tenantRow] = await db.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+
+    const created = await db.transaction(async (tx) => {
+      // Find existing user by email or create a pending invited user row (claimed automatically on first Google login)
+      const existingUsers = await tx.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
+      let targetUser = existingUsers[0];
+      if (!targetUser) {
+        const [insertedUser] = await tx
+          .insert(users)
+          .values({
+            uid: `pending:${normalizedEmail}`,
+            email: normalizedEmail,
+            displayName: d.displayName?.trim() || normalizedEmail.split('@')[0],
+          })
+          .returning();
+        targetUser = insertedUser;
+      }
+
+      const duplicate = await tx
+        .select({ id: tenantMemberships.id })
+        .from(tenantMemberships)
+        .where(
+          and(
+            eq(tenantMemberships.userId, targetUser.id),
+            eq(tenantMemberships.tenantId, tenantId),
+            eq(tenantMemberships.role, d.role),
+            eq(tenantMemberships.isActive, true)
+          )
+        )
+        .limit(1);
+      if (duplicate.length > 0) {
+        throw new HttpError(409, `Akun ${normalizedEmail} sudah memiliki peran aktif "${getRoleDisplayName(d.role)}" pada sekolah ini.`);
+      }
+
+      const [membership] = await tx
+        .insert(tenantMemberships)
+        .values({
+          userId: targetUser.id,
+          tenantId,
+          role: d.role,
+          label: d.label?.trim() || `${getRoleDisplayName(d.role)} — ${tenantRow?.name ?? 'Sekolah'}`,
+          employeeId: d.role === 'teacher' ? d.employeeId ?? null : d.employeeId ?? null,
+          studentId: d.role === 'student' ? d.studentId ?? null : null,
+          guardianId: d.role === 'parent' ? d.guardianId ?? null : null,
+          isActive: true,
+        })
+        .returning();
+
+      return { membership, targetUser };
+    });
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: 'MEMBERSHIP_INVITED',
+      entityType: 'tenant_membership',
+      entityId: String(created.membership.id),
+      metadata: { email: normalizedEmail, role: d.role },
+    });
+
+    res.status(201).json({ membership: created.membership });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Invite membership failed:', err);
+    res.status(500).json({ error: 'Gagal menambahkan keanggotaan pengguna.' });
+  }
+});
+
+const updateMembershipSchema = z.object({
+  isActive: z.boolean().optional(),
+  role: z.enum(ASSIGNABLE_SCHOOL_ROLES).optional(),
+  label: z.string().min(2).max(120).optional(),
+  employeeId: z.number().int().positive().nullable().optional(),
+  studentId: z.number().int().positive().nullable().optional(),
+  guardianId: z.number().int().positive().nullable().optional(),
+});
+
+backofficeRouter.patch('/memberships/:id', requireMembership('settings:write', true, true), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const membershipId = Number(req.params.id);
+  const parsed = updateMembershipSchema.safeParse(req.body);
+  if (!parsed.success || !Number.isInteger(membershipId) || membershipId <= 0) {
+    return res.status(400).json({ error: 'Parameter pembaruan keanggotaan tidak valid.' });
+  }
+
+  // Prevent school admin from locking themselves out
+  if (membershipId === req.membership!.id && parsed.data.isActive === false) {
+    return res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akses keanggotaan yang sedang Anda gunakan.' });
+  }
+
+  try {
+    const [existing] = await db
+      .select()
+      .from(tenantMemberships)
+      .where(and(eq(tenantMemberships.id, membershipId), eq(tenantMemberships.tenantId, tenantId)))
+      .limit(1);
+    if (!existing) {
+      return res.status(404).json({ error: 'Keanggotaan tidak ditemukan pada sekolah ini.' });
+    }
+
+    if (parsed.data.employeeId) {
+      const [emp] = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.id, parsed.data.employeeId), eq(employees.tenantId, tenantId))).limit(1);
+      if (!emp) return res.status(404).json({ error: 'Pegawai tidak ditemukan pada sekolah ini.' });
+    }
+    if (parsed.data.studentId) {
+      const [st] = await db.select({ id: students.id }).from(students).where(and(eq(students.id, parsed.data.studentId), eq(students.tenantId, tenantId))).limit(1);
+      if (!st) return res.status(404).json({ error: 'Siswa tidak ditemukan pada sekolah ini.' });
+    }
+    if (parsed.data.guardianId) {
+      const [grd] = await db.select({ id: guardians.id }).from(guardians).where(and(eq(guardians.id, parsed.data.guardianId), eq(guardians.tenantId, tenantId))).limit(1);
+      if (!grd) return res.status(404).json({ error: 'Wali murid tidak ditemukan pada sekolah ini.' });
+    }
+
+    const [updated] = await db
+      .update(tenantMemberships)
+      .set({
+        isActive: parsed.data.isActive ?? existing.isActive,
+        role: parsed.data.role ?? existing.role,
+        label: parsed.data.label?.trim() ?? existing.label,
+        employeeId: parsed.data.employeeId !== undefined ? parsed.data.employeeId : existing.employeeId,
+        studentId: parsed.data.studentId !== undefined ? parsed.data.studentId : existing.studentId,
+        guardianId: parsed.data.guardianId !== undefined ? parsed.data.guardianId : existing.guardianId,
+      })
+      .where(and(eq(tenantMemberships.id, membershipId), eq(tenantMemberships.tenantId, tenantId)))
+      .returning();
+
+    await writeAuditLog({
+      tenantId,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      actorRole: req.membership!.role,
+      action: parsed.data.isActive === false ? 'MEMBERSHIP_DEACTIVATED' : 'MEMBERSHIP_UPDATED',
+      entityType: 'tenant_membership',
+      entityId: String(updated.id),
+      metadata: { role: updated.role, isActive: updated.isActive },
+    });
+
+    res.json({ membership: updated });
+  } catch (err) {
+    console.error('Update membership failed:', err);
+    res.status(500).json({ error: 'Gagal memperbarui status keanggotaan.' });
   }
 });

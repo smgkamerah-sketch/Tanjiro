@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { PWAInstallButton } from './PWAControls';
@@ -466,7 +467,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
         <section className="mx-auto max-w-6xl px-5 pt-10 pb-14 sm:px-6 lg:pt-14 lg:pb-20">
           <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
             {/* Left Copy */}
-            <div className="lg:col-span-6">
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              className="lg:col-span-6"
+            >
               <p className="text-xs font-semibold tracking-wide text-[#1B7A9E]">
                 Platform Manajemen Sekolah SaaS · TK, SD, SMP, SMA & SMK
               </p>
@@ -481,8 +487,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.98 }}
                   onClick={handleGoogleSignIn}
                   disabled={loading}
                   className="inline-flex items-center gap-2.5 rounded-lg bg-[#1B7A9E] px-5 py-3 text-sm font-semibold text-white hover:bg-[#14617F] transition-colors disabled:opacity-60"
@@ -500,7 +507,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
                         ? 'Masuk ke Ruang Kerja'
                         : 'Masuk & Coba Demo 5 Portal'}
                   </span>
-                </button>
+                </motion.button>
                 <a
                   href="#kontak"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFEC] bg-white px-4 py-3 text-sm font-semibold text-[#2B3D54] hover:border-[#B7C8DC] hover:bg-[#F8FAFD] transition-colors"
@@ -536,12 +543,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
                   <p className="mt-0.5 text-xs text-[#55657B]">Data demo terisolasi siap diuji</p>
                 </div>
               </div>
-            </div>
+            </motion.div>
 
             {/* Right Interactive Product Preview */}
-            <div className="lg:col-span-6">
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, delay: 0.08, ease: 'easeOut' }}
+              className="lg:col-span-6"
+            >
               <LandingPreview />
-            </div>
+            </motion.div>
           </div>
         </section>
 
@@ -601,7 +613,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
               </div>
 
               <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
-                {/* Left Vertical Tab Selector */}
+                {/* Left Vertical Tab Selector with animated layoutId indicator */}
                 <div className="lg:col-span-4 flex flex-row gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
                   {PORTALS.map((portal) => {
                     const Icon = portal.icon;
@@ -611,18 +623,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
                         key={portal.key}
                         type="button"
                         onClick={() => setActivePortal(portal.key)}
-                        className={`flex items-center gap-3 rounded-xl border px-4 py-3.5 text-left transition-colors shrink-0 lg:w-full ${
+                        className={`relative flex items-center gap-3 rounded-xl border px-4 py-3.5 text-left transition-colors shrink-0 lg:w-full ${
                           isActive
-                            ? 'border-[#1B7A9E] bg-[#F2F9FC] text-[#172438]'
+                            ? 'border-[#1B7A9E] text-[#172438]'
                             : 'border-[#E8EEF5] bg-white text-[#4B5B70] hover:border-[#CFDCEB] hover:bg-[#FAFBFD]'
                         }`}
                       >
+                        {isActive && (
+                          <motion.span
+                            layoutId="portal-tab-indicator"
+                            transition={{ duration: 0.2, ease: 'easeOut' }}
+                            className="absolute inset-0 rounded-xl bg-[#F2F9FC]"
+                          />
+                        )}
                         <Icon
-                          className={`h-4 w-4 shrink-0 ${
+                          className={`relative z-10 h-4 w-4 shrink-0 ${
                             isActive ? 'text-[#1B7A9E]' : 'text-[#64748B]'
                           }`}
                         />
-                        <div className="min-w-0">
+                        <div className="relative z-10 min-w-0">
                           <p className="text-sm font-semibold whitespace-nowrap lg:whitespace-normal">
                             {portal.label}
                           </p>
@@ -634,32 +653,43 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
 
                 {/* Right Portal Detail Panel */}
                 <div className="lg:col-span-8 rounded-2xl border border-[#E3EAF2] bg-[#FAFBFD] p-6 sm:p-8 flex flex-col justify-between">
-                  <div>
-                    <p className="text-xs font-semibold text-[#1B7A9E]">{currentPortal.audience}</p>
-                    <h3 className="mt-1.5 text-xl font-bold text-[#172438]">
-                      {currentPortal.title}
-                    </h3>
-                    <p className="mt-2.5 text-sm text-[#4B5B70] leading-relaxed">
-                      {currentPortal.summary}
-                    </p>
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={currentPortal.key}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.18, ease: 'easeOut' }}
+                      className="flex flex-col justify-between h-full"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-[#1B7A9E]">{currentPortal.audience}</p>
+                        <h3 className="mt-1.5 text-xl font-bold text-[#172438]">
+                          {currentPortal.title}
+                        </h3>
+                        <p className="mt-2.5 text-sm text-[#4B5B70] leading-relaxed">
+                          {currentPortal.summary}
+                        </p>
 
-                    <ul className="mt-6 space-y-2.5">
-                      {currentPortal.capabilities.map((cap) => (
-                        <li key={cap} className="flex items-start gap-2.5 text-sm text-[#2B3D54]">
-                          <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#1E8255]" />
-                          <span>{cap}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                        <ul className="mt-6 space-y-2.5">
+                          {currentPortal.capabilities.map((cap) => (
+                            <li key={cap} className="flex items-start gap-2.5 text-sm text-[#2B3D54]">
+                              <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#1E8255]" />
+                              <span>{cap}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
 
-                  <div className="mt-7 flex items-start gap-2.5 border-t border-[#E3EAF2] pt-4 text-xs text-[#4B5B70]">
-                    <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#1B7A9E]" />
-                    <p className="leading-relaxed">
-                      <strong className="text-[#172438]">Prinsip Akses Server-Side: </strong>
-                      {currentPortal.accessRule}
-                    </p>
-                  </div>
+                      <div className="mt-7 flex items-start gap-2.5 border-t border-[#E3EAF2] pt-4 text-xs text-[#4B5B70]">
+                        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#1B7A9E]" />
+                        <p className="leading-relaxed">
+                          <strong className="text-[#172438]">Prinsip Akses Server-Side: </strong>
+                          {currentPortal.accessRule}
+                        </p>
+                      </div>
+                    </motion.div>
+                  </AnimatePresence>
                 </div>
               </div>
             </div>
@@ -679,10 +709,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
             </p>
           </div>
 
-          {/* Numbered Editorial 2-Column Capability Grid */}
+          {/* Numbered Editorial 2-Column Capability Grid with subtle staggered fade-up */}
           <div className="mt-10 grid grid-cols-1 gap-x-10 gap-y-8 md:grid-cols-2">
-            {MVP_MODULES.map((mod) => (
-              <div key={mod.code} className="border-t border-[#DCE5F0] pt-5">
+            {MVP_MODULES.map((mod, idx) => (
+              <motion.div
+                key={mod.code}
+                initial={{ opacity: 0, y: 10 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.2 }}
+                transition={{ duration: 0.2, delay: Math.min(idx * 0.04, 0.2), ease: 'easeOut' }}
+                className="border-t border-[#DCE5F0] pt-5"
+              >
                 <div className="flex items-baseline justify-between gap-4">
                   <span className="font-mono text-xs font-semibold text-[#1B7A9E]">
                     {mod.num} {mod.code}
@@ -690,7 +727,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
                 </div>
                 <h3 className="mt-1.5 text-base font-bold text-[#172438]">{mod.title}</h3>
                 <p className="mt-2 text-sm text-[#4B5B70] leading-relaxed">{mod.desc}</p>
-              </div>
+              </motion.div>
             ))}
           </div>
 
@@ -773,43 +810,60 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ checkingAuth = false }
                 </h2>
               </div>
 
-              {/* Clean segmented workflow switcher */}
+              {/* Clean segmented workflow switcher with layoutId indicator */}
               <div className="inline-flex flex-wrap rounded-xl border border-[#DCE5F0] bg-[#F7F9FC] p-1 text-xs font-semibold">
-                {(Object.keys(WORKFLOWS) as WorkflowKey[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setActiveWorkflow(key)}
-                    className={`rounded-lg px-3.5 py-2 transition-colors ${
-                      activeWorkflow === key
-                        ? 'bg-white text-[#14617F] shadow-xs'
-                        : 'text-[#55657B] hover:text-[#172438]'
-                    }`}
-                  >
-                    {WORKFLOWS[key].label}
-                  </button>
-                ))}
+                {(Object.keys(WORKFLOWS) as WorkflowKey[]).map((key) => {
+                  const isActive = activeWorkflow === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActiveWorkflow(key)}
+                      className={`relative rounded-lg px-3.5 py-2 transition-colors ${
+                        isActive ? 'text-[#14617F]' : 'text-[#55657B] hover:text-[#172438]'
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="workflow-tab-indicator"
+                          transition={{ duration: 0.2, ease: 'easeOut' }}
+                          className="absolute inset-0 rounded-lg bg-white shadow-xs"
+                        />
+                      )}
+                      <span className="relative z-10">{WORKFLOWS[key].label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <p className="mt-4 text-sm text-[#55657B]">{currentWorkflow.subtitle}</p>
 
-            <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-              {currentWorkflow.steps.map((item) => (
-                <div
-                  key={item.step}
-                  className="rounded-xl border border-[#E3EAF2] bg-[#FAFBFD] p-5 flex flex-col justify-between"
-                >
-                  <div>
-                    <span className="font-mono text-xs font-bold text-[#1B7A9E]">
-                      Langkah {item.step}
-                    </span>
-                    <h3 className="mt-2 text-base font-bold text-[#172438]">{item.title}</h3>
-                    <p className="mt-2 text-sm text-[#4B5B70] leading-relaxed">{item.detail}</p>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeWorkflow}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.18, ease: 'easeOut' }}
+                className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4"
+              >
+                {currentWorkflow.steps.map((item) => (
+                  <div
+                    key={item.step}
+                    className="rounded-xl border border-[#E3EAF2] bg-[#FAFBFD] p-5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <span className="font-mono text-xs font-bold text-[#1B7A9E]">
+                        Langkah {item.step}
+                      </span>
+                      <h3 className="mt-2 text-base font-bold text-[#172438]">{item.title}</h3>
+                      <p className="mt-2 text-sm text-[#4B5B70] leading-relaxed">{item.detail}</p>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </motion.div>
+            </AnimatePresence>
           </div>
         </section>
 

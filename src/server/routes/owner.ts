@@ -15,6 +15,7 @@ import {
   auditLogs,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requireMembership, writeAuditLog } from '../../middleware/auth.ts';
+import { generateUniqueCode } from '../ids.ts';
 import { and, desc, eq, sql } from 'drizzle-orm';
 
 export const ownerRouter = Router();
@@ -191,7 +192,7 @@ ownerRouter.post('/tenants', async (req: AuthRequest, res) => {
     await db.insert(subscriptionInvoices).values({
       subscriptionId: sub.id,
       tenantId: createdTenant.id,
-      invoiceNumber: `SUB-${Date.now().toString().slice(-6)}`,
+      invoiceNumber: generateUniqueCode('SUB'),
       periodLabel: data.startAsTrial ? 'Aktivasi Pasca Trial (14 Hari)' : `Langganan ${plan.name}`,
       amount,
       dueDate: endDateStr,

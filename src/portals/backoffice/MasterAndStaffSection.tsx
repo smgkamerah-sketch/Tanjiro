@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { apiFetch } from '../../lib/api';
+import { FeedbackBanner } from '../../components/FeedbackBanner';
 import { formatDateID } from '../../lib/format';
-import { Plus, Save } from 'lucide-react';
+import { Pencil, Plus, Save } from 'lucide-react';
+
+interface PageMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 interface MasterData {
   tenant: { name: string; jenjang: string; npsn: string; address: string; phone: string; email: string } | null;
@@ -35,6 +44,7 @@ interface EmployeesData {
       scheduleLabel: string;
     }>;
   }>;
+  pagination?: PageMeta;
   classes: Array<{ id: number; name: string }>;
   subjects: Array<{ id: number; name: string }>;
 }
@@ -48,6 +58,7 @@ interface MasterAndStaffSectionProps {
 export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ membershipId, mode, canWrite }) => {
   const [master, setMaster] = useState<MasterData | null>(null);
   const [empData, setEmpData] = useState<EmployeesData | null>(null);
+  const [empPage, setEmpPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -61,7 +72,13 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
   });
 
   const [clsForm, setClsForm] = useState({ name: '', gradeLevel: '', roomName: '', capacity: 28 });
+  const [editingClassId, setEditingClassId] = useState<number | null>(null);
+  const [editClsForm, setEditClsForm] = useState({ name: '', gradeLevel: '', roomName: '', capacity: 28 });
+
   const [subForm, setSubForm] = useState({ code: '', name: '', curriculum: 'Kurikulum Merdeka', gradeLevel: '' });
+  const [editingSubjectId, setEditingSubjectId] = useState<number | null>(null);
+  const [editSubForm, setEditSubForm] = useState({ code: '', name: '', curriculum: 'Kurikulum Merdeka', gradeLevel: '' });
+
   const [empForm, setEmpForm] = useState({
     nip: '',
     fullName: '',
@@ -95,7 +112,7 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
           });
         }
       } else {
-        const res = await apiFetch<EmployeesData>('/api/school/employees', { membershipId });
+        const res = await apiFetch<EmployeesData>(`/api/school/employees?page=${empPage}&limit=25`, { membershipId });
         setEmpData(res);
         if (res.employees.length > 0 && assignForm.employeeId === 0) {
           setAssignForm((p) => ({
@@ -111,7 +128,7 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
     } finally {
       setLoading(false);
     }
-  }, [membershipId, mode]);
+  }, [membershipId, mode, empPage]);
 
   useEffect(() => {
     loadData();
@@ -162,6 +179,48 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
     }
   };
 
+  const handleUpdateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClassId) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/master/classes/${editingClassId}`, {
+        method: 'PATCH',
+        membershipId,
+        body: editClsForm,
+      });
+      setFeedback({ type: 'success', text: `Kelas ${editClsForm.name} berhasil diperbarui.` });
+      setEditingClassId(null);
+      await loadData();
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memperbarui kelas.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSubjectId) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/master/subjects/${editingSubjectId}`, {
+        method: 'PATCH',
+        membershipId,
+        body: editSubForm,
+      });
+      setFeedback({ type: 'success', text: `Mata pelajaran ${editSubForm.name} berhasil diperbarui.` });
+      setEditingSubjectId(null);
+      await loadData();
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memperbarui mata pelajaran.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -203,20 +262,11 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
 
   return (
     <div className="space-y-6">
-      {feedback && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'success'
-              ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-              : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="text-xs font-semibold underline ml-4">
-            Tutup
-          </button>
-        </div>
-      )}
+      <FeedbackBanner
+        type={feedback?.type === 'success' ? 'ok' : 'err'}
+        text={feedback?.text ?? null}
+        onRetry={feedback?.type === 'error' ? loadData : undefined}
+      />
 
       {mode === 'master' && master && (
         <>
@@ -281,14 +331,15 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
             </div>
             {canWrite && (
               <div className="flex justify-end">
-                <button
+                <motion.button
                   type="submit"
+                  whileTap={{ scale: 0.98 }}
                   disabled={submitting}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B7A9E] px-4 py-2 text-xs font-medium text-white hover:bg-[#14617F]"
                 >
                   <Save className="h-3.5 w-3.5" />
                   Simpan Profil
-                </button>
+                </motion.button>
               </div>
             )}
           </form>
@@ -298,17 +349,100 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
             <div className="rounded-xl border border-[#E3EAF2] bg-white p-5 space-y-4">
               <h3 className="text-sm font-semibold text-[#172438]">Daftar Kelas & Ruang</h3>
               <div className="divide-y divide-[#EEF2F7] text-sm">
-                {master.classes.map((c) => (
-                  <div key={c.id} className="flex items-center justify-between py-2.5">
-                    <div>
-                      <p className="font-medium text-[#172438]">Kelas {c.name}</p>
-                      <p className="text-xs text-[#64748B]">
-                        {c.gradeLevel} · {c.roomName}
-                      </p>
+                {master.classes.map((c) => {
+                  const isEditing = editingClassId === c.id;
+                  return (
+                    <div key={c.id} className="py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-medium text-[#172438]">Kelas {c.name}</p>
+                          <p className="text-xs text-[#64748B]">
+                            {c.gradeLevel} · {c.roomName}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-xs text-[#55657B]">Kapasitas {c.capacity}</span>
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingClassId(null);
+                                } else {
+                                  setEditingClassId(c.id);
+                                  setEditClsForm({
+                                    name: c.name,
+                                    gradeLevel: c.gradeLevel,
+                                    roomName: c.roomName,
+                                    capacity: c.capacity,
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[#D4DFEC] bg-white px-2 py-1 text-[11px] font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {isEditing ? 'Batal' : 'Edit'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {canWrite && isEditing && (
+                        <form
+                          onSubmit={handleUpdateClass}
+                          className="grid grid-cols-2 gap-2 rounded-lg bg-[#FAFCFE] border border-[#E8EEF5] p-2.5"
+                        >
+                          <input
+                            required
+                            value={editClsForm.name}
+                            onChange={(e) => setEditClsForm({ ...editClsForm, name: e.target.value })}
+                            placeholder="Nama Kelas"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            required
+                            value={editClsForm.gradeLevel}
+                            onChange={(e) => setEditClsForm({ ...editClsForm, gradeLevel: e.target.value })}
+                            placeholder="Tingkat"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            required
+                            value={editClsForm.roomName}
+                            onChange={(e) => setEditClsForm({ ...editClsForm, roomName: e.target.value })}
+                            placeholder="Nama Ruang"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            required
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={editClsForm.capacity}
+                            onChange={(e) => setEditClsForm({ ...editClsForm, capacity: Number(e.target.value) })}
+                            placeholder="Kapasitas"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs font-mono"
+                          />
+                          <div className="col-span-2 flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingClassId(null)}
+                              className="rounded border border-[#D4DFEC] bg-white px-2.5 py-1 text-[11px] text-[#324358]"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={submitting}
+                              className="rounded bg-[#1B7A9E] px-2.5 py-1 text-[11px] font-medium text-white"
+                            >
+                              Simpan Kelas
+                            </button>
+                          </div>
+                        </form>
+                      )}
                     </div>
-                    <span className="font-mono text-xs text-[#55657B]">Kapasitas {c.capacity}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               {canWrite && (
                 <form onSubmit={handleAddClass} className="grid grid-cols-2 gap-2 pt-3 border-t border-[#EEF2F7]">
@@ -333,13 +467,14 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
                     placeholder="Ruang (Ruang Tulip)"
                     className="rounded-lg border border-[#D4DFEC] px-2.5 py-1.5 text-xs"
                   />
-                  <button
+                  <motion.button
                     type="submit"
+                    whileTap={{ scale: 0.98 }}
                     disabled={submitting}
                     className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#1B7A9E] px-3 py-1.5 text-xs font-medium text-white"
                   >
                     <Plus className="h-3.5 w-3.5" /> Tambah Kelas
-                  </button>
+                  </motion.button>
                 </form>
               )}
             </div>
@@ -347,17 +482,97 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
             <div className="rounded-xl border border-[#E3EAF2] bg-white p-5 space-y-4">
               <h3 className="text-sm font-semibold text-[#172438]">Mata Pelajaran & Kurikulum</h3>
               <div className="divide-y divide-[#EEF2F7] text-sm">
-                {master.subjects.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between py-2.5">
-                    <div>
-                      <p className="font-medium text-[#172438]">{s.name}</p>
-                      <p className="text-xs text-[#64748B]">
-                        <span className="font-mono">{s.code}</span> · {s.curriculum}
-                      </p>
+                {master.subjects.map((s) => {
+                  const isEditing = editingSubjectId === s.id;
+                  return (
+                    <div key={s.id} className="py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-medium text-[#172438]">{s.name}</p>
+                          <p className="text-xs text-[#64748B]">
+                            <span className="font-mono">{s.code}</span> · {s.curriculum}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs text-[#55657B]">{s.gradeLevel}</span>
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingSubjectId(null);
+                                } else {
+                                  setEditingSubjectId(s.id);
+                                  setEditSubForm({
+                                    code: s.code,
+                                    name: s.name,
+                                    curriculum: s.curriculum,
+                                    gradeLevel: s.gradeLevel,
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[#D4DFEC] bg-white px-2 py-1 text-[11px] font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {isEditing ? 'Batal' : 'Edit'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {canWrite && isEditing && (
+                        <form
+                          onSubmit={handleUpdateSubject}
+                          className="grid grid-cols-2 gap-2 rounded-lg bg-[#FAFCFE] border border-[#E8EEF5] p-2.5"
+                        >
+                          <input
+                            required
+                            value={editSubForm.code}
+                            onChange={(e) => setEditSubForm({ ...editSubForm, code: e.target.value })}
+                            placeholder="Kode Mapel"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs font-mono"
+                          />
+                          <input
+                            required
+                            value={editSubForm.name}
+                            onChange={(e) => setEditSubForm({ ...editSubForm, name: e.target.value })}
+                            placeholder="Nama Mapel"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            required
+                            value={editSubForm.curriculum}
+                            onChange={(e) => setEditSubForm({ ...editSubForm, curriculum: e.target.value })}
+                            placeholder="Kurikulum"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            required
+                            value={editSubForm.gradeLevel}
+                            onChange={(e) => setEditSubForm({ ...editSubForm, gradeLevel: e.target.value })}
+                            placeholder="Jenjang / Tingkat"
+                            className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                          />
+                          <div className="col-span-2 flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingSubjectId(null)}
+                              className="rounded border border-[#D4DFEC] bg-white px-2.5 py-1 text-[11px] text-[#324358]"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={submitting}
+                              className="rounded bg-[#1B7A9E] px-2.5 py-1 text-[11px] font-medium text-white"
+                            >
+                              Simpan Mapel
+                            </button>
+                          </div>
+                        </form>
+                      )}
                     </div>
-                    <span className="text-xs text-[#55657B]">{s.gradeLevel}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               {canWrite && (
                 <form onSubmit={handleAddSubject} className="grid grid-cols-2 gap-2 pt-3 border-t border-[#EEF2F7]">
@@ -382,13 +597,14 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
                     placeholder="Jenjang / Tingkat"
                     className="rounded-lg border border-[#D4DFEC] px-2.5 py-1.5 text-xs"
                   />
-                  <button
+                  <motion.button
                     type="submit"
+                    whileTap={{ scale: 0.98 }}
                     disabled={submitting}
                     className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#1B7A9E] px-3 py-1.5 text-xs font-medium text-white"
                   >
                     <Plus className="h-3.5 w-3.5" /> Tambah Mapel
-                  </button>
+                  </motion.button>
                 </form>
               )}
             </div>
@@ -446,6 +662,32 @@ export const MasterAndStaffSection: React.FC<MasterAndStaffSectionProps> = ({ me
                 </tbody>
               </table>
             </div>
+            {empData.pagination && empData.pagination.totalPages > 1 && (
+              <div className="flex items-center justify-between border-t border-[#EEF2F7] px-5 py-3 text-xs text-[#55657B]">
+                <span>
+                  Halaman <strong className="font-mono text-[#172438]">{empData.pagination.page}</strong> dari{' '}
+                  <strong className="font-mono text-[#172438]">{empData.pagination.totalPages}</strong> ({empData.pagination.total} pegawai)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={empPage <= 1}
+                    onClick={() => setEmpPage((p) => Math.max(1, p - 1))}
+                    className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                  >
+                    Sebelumnya
+                  </button>
+                  <button
+                    type="button"
+                    disabled={empPage >= empData.pagination.totalPages}
+                    onClick={() => setEmpPage((p) => p + 1)}
+                    className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                  >
+                    Berikutnya
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {canWrite && (

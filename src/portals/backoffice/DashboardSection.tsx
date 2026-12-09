@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { apiFetch } from '../../lib/api';
 import { exportToCsv, formatRupiah } from '../../lib/format';
+import { FeedbackBanner } from '../../components/FeedbackBanner';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Download } from 'lucide-react';
 
@@ -119,17 +121,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
 
   if (error || !data) {
     return (
-      <div className="rounded-xl border border-[#F2C6CB] bg-[#FDF2F3] p-6 text-sm text-[#A6313D]">
-        <p className="font-semibold">Tidak dapat memuat ringkasan sekolah</p>
-        <p className="mt-1">{error}</p>
-        <button
-          type="button"
-          onClick={loadDashboard}
-          className="mt-3 rounded-lg border border-[#D4DFEC] bg-white px-3.5 py-1.5 text-xs font-medium text-[#172438]"
-        >
-          Coba Lagi
-        </button>
-      </div>
+      <FeedbackBanner
+        type="err"
+        text={error || 'Tidak dapat memuat ringkasan sekolah.'}
+        onRetry={loadDashboard}
+      />
     );
   }
 
@@ -179,20 +175,25 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
             ))}
           </select>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.98 }}
             onClick={handleExportSppReport}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFEC] bg-white px-3 py-1.5 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA] transition-colors whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             Ekspor Laporan CSV
-          </button>
+          </motion.button>
         </div>
       </div>
 
       {/* Primary Financial KPI Row (PDD §04: strictly separate Nominal, Verified, Remaining, Collection Rate) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+        <motion.div
+          whileHover={{ y: -2 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="rounded-xl border border-[#E3EAF2] bg-white p-5 transition-shadow hover:shadow-sm"
+        >
           <p className="text-xs font-medium text-[#55657B]">Tagihan Neto (Periode Terpilih)</p>
           <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#172438]">
             {formatRupiah(m.totalNetNominal)}
@@ -200,9 +201,13 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
           <p className="mt-1.5 text-xs text-[#64748B] font-mono tabular-nums">
             {m.invoiceCounts.total} lembar tagihan aktif
           </p>
-        </div>
+        </motion.div>
 
-        <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+        <motion.div
+          whileHover={{ y: -2 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="rounded-xl border border-[#E3EAF2] bg-white p-5 transition-shadow hover:shadow-sm"
+        >
           <p className="text-xs font-medium text-[#55657B]">Penerimaan Terverifikasi</p>
           <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#1E8255]">
             {formatRupiah(m.verifiedAllocatedNominal)}
@@ -211,9 +216,13 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
             Collection rate nominal:{' '}
             <strong className="font-mono tabular-nums text-[#1E8255]">{m.collectionRateNominal}%</strong>
           </p>
-        </div>
+        </motion.div>
 
-        <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+        <motion.div
+          whileHover={{ y: -2 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="rounded-xl border border-[#E3EAF2] bg-white p-5 transition-shadow hover:shadow-sm"
+        >
           <p className="text-xs font-medium text-[#55657B]">Sisa Tagihan Belum Lunas</p>
           <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#C43E4B]">
             {formatRupiah(m.remainingNominal)}
@@ -221,9 +230,13 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
           <p className="mt-1.5 text-xs text-[#64748B]">
             {m.invoiceCounts.overdue} menunggak · {m.invoiceCounts.partial} cicilan · {m.invoiceCounts.unpaid} belum bayar
           </p>
-        </div>
+        </motion.div>
 
-        <div className="rounded-xl border border-[#E3EAF2] bg-white p-5">
+        <motion.div
+          whileHover={{ y: -2 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="rounded-xl border border-[#E3EAF2] bg-white p-5 transition-shadow hover:shadow-sm"
+        >
           <p className="text-xs font-medium text-[#55657B]">Bukti Transfer Pending (Belum Dihitung)</p>
           <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#B86B11]">
             {formatRupiah(m.pendingTransferNominal)}
@@ -231,7 +244,7 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({ membershipId
           <p className="mt-1.5 text-xs text-[#64748B]">
             {m.pendingVerificationCount} bukti menunggu cek bendahara
           </p>
-        </div>
+        </motion.div>
       </div>
 
       {/* Secondary Row: Separate Student Settlement Status + Operational Metrics */}

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, MembershipInfo } from '../lib/api';
 import { AppShell, NavItem } from '../components/AppShell';
+import { FeedbackBanner } from '../components/FeedbackBanner';
 import { formatDateTimeID } from '../lib/format';
 import { Award, Bell, BookOpen, Calendar, ClipboardCheck, GraduationCap } from 'lucide-react';
 
@@ -36,16 +37,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [activeTab, setActiveTab] = useState('schedule');
   const [data, setData] = useState<StudentOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await apiFetch<StudentOverview>('/api/student/overview', {
         membershipId: activeMembership.id,
       });
       setData(res);
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat data Portal Siswa. Silakan coba lagi.');
     } finally {
       setLoading(false);
     }
@@ -79,6 +82,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       onSignOut={onSignOut}
     >
       {loading && <div className="h-64 rounded-xl border border-[#E3EAF2] bg-white animate-pulse" />}
+
+      {!loading && error && (
+        <div className="mb-4">
+          <FeedbackBanner type="err" text={error} onRetry={loadData} />
+        </div>
+      )}
 
       {!loading && data && activeTab === 'schedule' && (
         <div className="space-y-6">

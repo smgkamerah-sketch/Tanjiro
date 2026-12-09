@@ -1,14 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { apiFetch } from '../../lib/api';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { ReceiptData, ReceiptModal } from '../../components/ReceiptModal';
+import { ProofPreviewModal } from '../../components/ProofPreviewModal';
+import { FeedbackBanner } from '../../components/FeedbackBanner';
 import {
   formatDateID,
   formatRupiah,
   INVOICE_STATUS_META,
   PAYMENT_STATUS_META,
 } from '../../lib/format';
-import { CheckCircle2, Plus, Printer, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, Plus, Printer, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react';
+
+interface PageMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 interface BillingPayload {
   invoices: Array<{
@@ -41,6 +51,8 @@ interface BillingPayload {
     paymentDate: string;
     proofReference: string;
     proofFileName: string | null;
+    proofFileMime?: string | null;
+    hasProofFile?: boolean;
     payerNote: string;
     status: string;
     rejectionReason: string | null;
@@ -50,6 +62,10 @@ interface BillingPayload {
     className: string;
     allocations: Array<{ invoiceId: number; invoiceNumber: string; invoiceTitle: string; allocatedAmount: number }>;
   }>;
+  pagination?: {
+    invoices: PageMeta;
+    payments: PageMeta;
+  };
   classes: Array<{ id: number; name: string }>;
   students: Array<{ id: number; nis: string; fullName: string; className: string }>;
   schoolProfile: { bankAccountInfo: string } | null;
@@ -59,6 +75,8 @@ interface BillingPayload {
     canReverse: boolean;
   };
 }
+
+const SHOW_DEMO_CONTROLS = import.meta.env.VITE_ENABLE_DEMO_CONTROLS === 'true';
 
 interface BillingSectionProps {
   membershipId: number;
@@ -97,16 +115,25 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
   const [payNote, setPayNote] = useState('');
   const [allocAmounts, setAllocAmounts] = useState<Record<number, number>>({});
 
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [paymentPage, setPaymentPage] = useState(1);
+
   // Critical Action Modals
   const [rejectModal, setRejectModal] = useState<{ id: number; receiptNumber: string } | null>(null);
   const [reverseModal, setReverseModal] = useState<{ id: number; receiptNumber: string; amount: number } | null>(null);
   const [cancelInvModal, setCancelInvModal] = useState<{ id: number; invoiceNumber: string } | null>(null);
   const [receiptModal, setReceiptModal] = useState<ReceiptData | null>(null);
+  const [proofPreview, setProofPreview] = useState<{ paymentId: number; receiptNumber: string; fileName: string } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<BillingPayload>('/api/school/billing', { membershipId });
+      const qs = new URLSearchParams({
+        invoicePage: String(invoicePage),
+        paymentPage: String(paymentPage),
+        limit: '25',
+      });
+      const res = await apiFetch<BillingPayload>(`/api/school/billing?${qs.toString()}`, { membershipId });
       setData(res);
       if (res.classes.length > 0 && genForm.classId === 0) {
         setGenForm((p) => ({ ...p, classId: res.classes[0].id }));
@@ -120,7 +147,7 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
     } finally {
       setLoading(false);
     }
-  }, [membershipId]);
+  }, [membershipId, invoicePage, paymentPage]);
 
   useEffect(() => {
     loadData();
@@ -323,22 +350,16 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
 
   const pendingCount = data.payments.filter((p) => p.status === 'pending_verification').length;
 
+  const invPageMeta = data.pagination?.invoices;
+  const payPageMeta = data.pagination?.payments;
+
   return (
     <div className="space-y-5">
-      {feedback && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'success'
-              ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-              : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="text-xs font-semibold underline ml-4">
-            Tutup
-          </button>
-        </div>
-      )}
+      <FeedbackBanner
+        type={feedback?.type === 'success' ? 'ok' : 'err'}
+        text={feedback?.text ?? null}
+        onRetry={feedback?.type === 'error' ? loadData : undefined}
+      />
 
       {/* Separation of Duties Notice when non-treasurer views Billing */}
       {!data.permissions.canVerify && (
@@ -351,13 +372,15 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               Beralihlah ke peran <strong>Bendahara</strong> untuk mengelola transaksi keuangan.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={testUnauthorizedVerify}
-            className="rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3 py-1.5 text-xs font-medium text-[#172438] hover:bg-[#F1F5F9] whitespace-nowrap shrink-0"
-          >
-            Uji Blokir RBAC di Server
-          </button>
+          {SHOW_DEMO_CONTROLS && (
+            <button
+              type="button"
+              onClick={testUnauthorizedVerify}
+              className="rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3 py-1.5 text-xs font-medium text-[#172438] hover:bg-[#F1F5F9] whitespace-nowrap shrink-0"
+            >
+              Uji Blokir RBAC di Server
+            </button>
+          )}
         </div>
       )}
 
@@ -374,7 +397,7 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               subTab === 'invoices' ? 'bg-white text-[#172438] shadow-xs' : 'text-[#55657B] hover:text-[#172438]'
             }`}
           >
-            Daftar Tagihan ({data.invoices.length})
+            Daftar Tagihan ({invPageMeta?.total ?? data.invoices.length})
           </button>
           <button
             type="button"
@@ -386,7 +409,7 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               subTab === 'payments' ? 'bg-white text-[#172438] shadow-xs' : 'text-[#55657B] hover:text-[#172438]'
             }`}
           >
-            Pembayaran & Verifikasi ({data.payments.length}
+            Pembayaran & Verifikasi ({payPageMeta?.total ?? data.payments.length}
             {pendingCount > 0 ? ` · ${pendingCount} pending` : ''})
           </button>
         </div>
@@ -601,13 +624,14 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
                 {formatRupiah(Math.max(0, genForm.grossAmount - genForm.discountAmount))}
               </strong>
             </p>
-            <button
+            <motion.button
               type="submit"
+              whileTap={{ scale: 0.98 }}
               disabled={submitting}
               className="rounded-lg bg-[#1B7A9E] px-5 py-2 text-sm font-medium text-white hover:bg-[#14617F] disabled:opacity-50"
             >
               {submitting ? 'Membuat...' : 'Generate Tagihan Sekarang'}
-            </button>
+            </motion.button>
           </div>
         </form>
       )}
@@ -725,13 +749,14 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               placeholder="Catatan kuitansi (opsional, misal: Cicilan tahap 2)..."
               className="flex-1 rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
             />
-            <button
+            <motion.button
               type="submit"
+              whileTap={{ scale: 0.98 }}
               disabled={submitting || openStudentInvoices.length === 0}
               className="rounded-lg bg-[#1E8255] px-5 py-2 text-sm font-medium text-white hover:bg-[#166843] disabled:opacity-50 whitespace-nowrap"
             >
               {submitting ? 'Menyimpan...' : 'Simpan & Terbitkan Kuitansi'}
-            </button>
+            </motion.button>
           </div>
         </form>
       )}
@@ -810,6 +835,32 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               </tbody>
             </table>
           </div>
+          {invPageMeta && invPageMeta.totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-[#EEF2F7] px-5 py-3 text-xs text-[#55657B]">
+              <span>
+                Halaman <strong className="font-mono text-[#172438]">{invPageMeta.page}</strong> dari{' '}
+                <strong className="font-mono text-[#172438]">{invPageMeta.totalPages}</strong> ({invPageMeta.total} tagihan)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={invoicePage <= 1}
+                  onClick={() => setInvoicePage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  disabled={invoicePage >= invPageMeta.totalPages}
+                  onClick={() => setInvoicePage((p) => p + 1)}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -846,7 +897,27 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
                           {pay.method === 'cash' ? 'Tunai' : 'Transfer Manual'} · {formatDateID(pay.paymentDate)}
                         </p>
                         <p className="font-mono text-[#55657B]">Ref: {pay.proofReference || '-'}</p>
-                        {pay.proofFileName && <p className="text-[#1B7A9E]">Lampiran: {pay.proofFileName}</p>}
+                        {pay.proofFileName && (
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className="text-[#1B7A9E]">Lampiran: {pay.proofFileName}</span>
+                            {pay.hasProofFile && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProofPreview({
+                                    paymentId: pay.id,
+                                    receiptNumber: pay.receiptNumber,
+                                    fileName: pay.proofFileName || `bukti-${pay.receiptNumber}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-[#CBE0EE] bg-[#F2F9FC] px-2 py-0.5 text-[11px] font-semibold text-[#1B7A9E] hover:bg-[#E4F3F9]"
+                              >
+                                <Eye className="h-3 w-3" />
+                                Lihat Bukti
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {pay.payerNote && <p className="mt-0.5 text-[#64748B]">"{pay.payerNote}"</p>}
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono tabular-nums font-semibold text-[#172438]">
@@ -865,15 +936,16 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
                         <div className="inline-flex items-center gap-2">
                           {pay.status === 'pending_verification' && data.permissions.canVerify && (
                             <>
-                              <button
+                              <motion.button
                                 type="button"
+                                whileTap={{ scale: 0.98 }}
                                 disabled={submitting}
                                 onClick={() => handleVerifyPayment(pay.id)}
                                 className="inline-flex items-center gap-1 rounded-lg bg-[#1E8255] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#166843]"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 Verifikasi
-                              </button>
+                              </motion.button>
                               <button
                                 type="button"
                                 disabled={submitting}
@@ -932,6 +1004,32 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
               </tbody>
             </table>
           </div>
+          {payPageMeta && payPageMeta.totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-[#EEF2F7] px-5 py-3 text-xs text-[#55657B]">
+              <span>
+                Halaman <strong className="font-mono text-[#172438]">{payPageMeta.page}</strong> dari{' '}
+                <strong className="font-mono text-[#172438]">{payPageMeta.totalPages}</strong> ({payPageMeta.total} transaksi)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={paymentPage <= 1}
+                  onClick={() => setPaymentPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  disabled={paymentPage >= payPageMeta.totalPages}
+                  onClick={() => setPaymentPage((p) => p + 1)}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -973,6 +1071,15 @@ export const BillingSection: React.FC<BillingSectionProps> = ({ membershipId, te
       />
 
       <ReceiptModal receipt={receiptModal} onClose={() => setReceiptModal(null)} />
+
+      <ProofPreviewModal
+        open={!!proofPreview}
+        proofUrl={proofPreview ? `/api/school/payments/${proofPreview.paymentId}/proof` : null}
+        membershipId={membershipId}
+        receiptNumber={proofPreview?.receiptNumber}
+        fileName={proofPreview?.fileName}
+        onClose={() => setProofPreview(null)}
+      />
     </div>
   );
 };

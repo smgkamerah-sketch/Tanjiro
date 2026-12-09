@@ -73,3 +73,36 @@ export async function apiFetch<T>(
   }
   return data as T;
 }
+
+export async function apiFetchBlob(
+  path: string,
+  options: {
+    membershipId?: number | null;
+  } = {}
+): Promise<{ blob: Blob; contentType: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new ApiError('Anda belum masuk. Silakan login dengan akun Google.', 401);
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+  };
+  if (options.membershipId) {
+    headers['X-Membership-Id'] = String(options.membershipId);
+  }
+
+  const res = await fetch(path, { method: 'GET', headers });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new ApiError(errData?.error || `Gagal memuat berkas (${res.status})`, res.status);
+  }
+
+  const blob = await res.blob();
+  return {
+    blob,
+    contentType: res.headers.get('content-type') || blob.type || 'application/octet-stream',
+  };
+}
+

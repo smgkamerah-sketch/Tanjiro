@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { MembershipInfo } from '../lib/api';
 import { PWAInstallButton } from './PWAControls';
 import { TENANT_STATUS_META } from '../lib/format';
@@ -45,6 +46,17 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setSwitcherOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const portalLabel =
     activeMembership.portal === 'owner'
@@ -188,16 +200,30 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-72 max-w-[85vw] h-full">{sidebarContent}</div>
-          <div
-            className="flex-1 bg-[#172438]/35"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-hidden="true"
-          />
-        </div>
-      )}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="no-print fixed inset-0 z-50 flex lg:hidden">
+            <motion.div
+              initial={{ x: -288 }}
+              animate={{ x: 0 }}
+              exit={{ x: -288 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className="relative z-10 w-72 max-w-[85vw] h-full shadow-xl"
+            >
+              {sidebarContent}
+            </motion.div>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="flex-1 bg-[#172438]/35"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -238,48 +264,56 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <ChevronDown className="h-3.5 w-3.5 text-[#55657B] shrink-0" />
                 </button>
 
-                {switcherOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setSwitcherOpen(false)}
-                      aria-hidden="true"
-                    />
-                    <div className="absolute right-0 mt-2 z-50 w-80 max-w-[90vw] rounded-xl border border-[#E3EAF2] bg-white p-2 shadow-lg">
-                      <div className="px-2.5 py-2 border-b border-[#EEF2F7]">
-                        <p className="text-xs font-semibold text-[#172438]">Ganti Peran & Tenant</p>
-                        <p className="text-[11px] text-[#64748B]">
-                          Satu akun multi-role · Otorisasi diperiksa di server
-                        </p>
-                      </div>
-                      <div className="mt-1 max-h-80 overflow-y-auto space-y-0.5">
-                        {memberships.map((m) => {
-                          const selected = m.id === activeMembership.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectMembership(m);
-                                setSwitcherOpen(false);
-                              }}
-                              className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
-                                selected
-                                  ? 'bg-[#EAF5F9] text-[#135D7A]'
-                                  : 'hover:bg-[#F3F6FA] text-[#172438]'
-                              }`}
-                            >
-                              <p className="text-xs font-semibold truncate">{m.roleDisplayName}</p>
-                              <p className="text-[11px] text-[#55657B] truncate">
-                                {m.label}
-                              </p>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
+                <AnimatePresence>
+                  {switcherOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setSwitcherOpen(false)}
+                        aria-hidden="true"
+                      />
+                      <motion.div
+                        initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                        transition={{ duration: 0.16, ease: 'easeOut' }}
+                        className="absolute right-0 mt-2 z-50 w-80 max-w-[90vw] origin-top-right rounded-xl border border-[#E3EAF2] bg-white p-2 shadow-lg"
+                      >
+                        <div className="px-2.5 py-2 border-b border-[#EEF2F7]">
+                          <p className="text-xs font-semibold text-[#172438]">Ganti Peran & Tenant</p>
+                          <p className="text-[11px] text-[#64748B]">
+                            Satu akun multi-role · Otorisasi diperiksa di server
+                          </p>
+                        </div>
+                        <div className="mt-1 max-h-80 overflow-y-auto space-y-0.5">
+                          {memberships.map((m) => {
+                            const selected = m.id === activeMembership.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectMembership(m);
+                                  setSwitcherOpen(false);
+                                }}
+                                className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
+                                  selected
+                                    ? 'bg-[#EAF5F9] text-[#135D7A]'
+                                    : 'hover:bg-[#F3F6FA] text-[#172438]'
+                                }`}
+                              >
+                                <p className="text-xs font-semibold truncate">{m.roleDisplayName}</p>
+                                <p className="text-[11px] text-[#55657B] truncate">
+                                  {m.label}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    </>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
           </div>
@@ -294,7 +328,14 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Main Viewport */}
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {children}
+          <motion.div
+            key={`${activeMembership.id}-${activeTab}`}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
     </div>

@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, MembershipInfo } from '../lib/api';
 import { AppShell, NavItem } from '../components/AppShell';
+import { FeedbackBanner } from '../components/FeedbackBanner';
 import { formatDateTimeID } from '../lib/format';
 import { Bell, BookOpen, Calendar, ClipboardCheck, GraduationCap, ShieldCheck, Users } from 'lucide-react';
+
+const DEMO_CONTROLS_ENABLED = import.meta.env.VITE_ENABLE_DEMO_CONTROLS === 'true';
 
 interface TeacherOverview {
   teacher: { id: number; nip: string; fullName: string; position: string; email: string } | null;
@@ -41,11 +44,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const [activeTab, setActiveTab] = useState('classes');
   const [data, setData] = useState<TeacherOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
   const [guardResult, setGuardResult] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await apiFetch<TeacherOverview>('/api/teacher/overview', {
         membershipId: activeMembership.id,
@@ -54,8 +59,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       if (res.assignments.length > 0) {
         setSelectedClassId(res.assignments[0].classId);
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat data Portal Guru. Silakan coba lagi.');
     } finally {
       setLoading(false);
     }
@@ -104,6 +109,12 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
     >
       {loading && <div className="h-64 rounded-xl border border-[#E3EAF2] bg-white animate-pulse" />}
 
+      {!loading && error && (
+        <div className="mb-4">
+          <FeedbackBanner type="err" text={error} onRetry={loadData} />
+        </div>
+      )}
+
       {!loading && data && activeTab === 'classes' && (
         <div className="space-y-6">
           {/* Teacher Profile Summary & Assignment Isolation Guard */}
@@ -119,7 +130,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               {guardResult && <p className="mt-2 text-xs font-medium text-[#1E8255]">{guardResult}</p>}
             </div>
 
-            {data.unassignedClasses.length > 0 && (
+            {DEMO_CONTROLS_ENABLED && data.unassignedClasses.length > 0 && (
               <button
                 type="button"
                 onClick={() =>

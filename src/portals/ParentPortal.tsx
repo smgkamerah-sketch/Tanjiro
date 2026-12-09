@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch, MembershipInfo } from '../lib/api';
 import { AppShell, NavItem } from '../components/AppShell';
 import { ReceiptData, ReceiptModal } from '../components/ReceiptModal';
+import { ProofPreviewModal } from '../components/ProofPreviewModal';
+import { FeedbackBanner } from '../components/FeedbackBanner';
 import {
   DIST_STATUS_META,
   formatDateID,
@@ -13,13 +16,19 @@ import {
 import {
   Bell,
   BookOpen,
+  Eye,
   Package,
   Printer,
   Receipt,
   ShieldCheck,
   Upload,
   UserCheck,
+  X,
 } from 'lucide-react';
+
+const DEMO_CONTROLS_ENABLED = import.meta.env.VITE_ENABLE_DEMO_CONTROLS === 'true';
+const ALLOWED_PROOF_MIMES = ['image/jpeg', 'image/png', 'application/pdf'];
+const MAX_PROOF_BYTES = 2 * 1024 * 1024;
 
 interface ParentOverview {
   guardian: { id: number; fullName: string; relation: string; phone: string; email: string } | null;
@@ -57,6 +66,9 @@ interface ParentOverview {
       paymentDate: string;
       proofReference: string;
       proofFileName: string | null;
+      proofFileMime?: string | null;
+      proofFileSize?: number | null;
+      hasProofFile?: boolean;
       payerNote: string;
       status: string;
       rejectionReason: string | null;
@@ -112,10 +124,26 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     paymentDate: new Date().toISOString().slice(0, 10),
     proofReference: '',
     proofFileName: '',
+    proofFileMime: '',
+    proofFileSize: 0,
+    proofFileData: '',
     payerNote: '',
   });
+  const [fileError, setFileError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [receiptModal, setReceiptModal] = useState<ReceiptData | null>(null);
+  const [previewProof, setPreviewProof] = useState<{ paymentId: number; receiptNumber: string; fileName: string } | null>(null);
+
+  useEffect(() => {
+    if (!uploadInvoice) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        setUploadInvoice(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [uploadInvoice, submitting]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -142,11 +170,56 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
   const activeChild = data?.children.find((c) => c.id === selectedChildId) ?? data?.children[0] ?? null;
 
+  const handleSelectProofFile = (file: File | undefined) => {
+    setFileError(null);
+    if (!file) {
+      setProofForm((prev) => ({
+        ...prev,
+        proofFileName: '',
+        proofFileMime: '',
+        proofFileSize: 0,
+        proofFileData: '',
+      }));
+      return;
+    }
+
+    if (!ALLOWED_PROOF_MIMES.includes(file.type)) {
+      setFileError('Format file harus JPG, PNG, atau PDF.');
+      return;
+    }
+    if (file.size > MAX_PROOF_BYTES) {
+      setFileError('Ukuran file bukti maksimal 2MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      setProofForm((prev) => ({
+        ...prev,
+        proofFileName: file.name,
+        proofFileMime: file.type,
+        proofFileSize: file.size,
+        proofFileData: result,
+      }));
+    };
+    reader.onerror = () => {
+      setFileError('Gagal membaca file bukti transfer. Silakan pilih ulang.');
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSubmitProof = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChild || !uploadInvoice) return;
+    if (!proofForm.proofFileData || !proofForm.proofFileMime) {
+      setFileError('Unggah file bukti transfer (JPG, PNG, atau PDF maks. 2MB) terlebih dahulu.');
+      return;
+    }
+
     setSubmitting(true);
     setFeedback(null);
+    setFileError(null);
     try {
       await apiFetch('/api/parent/payments/submit-proof', {
         method: 'POST',
@@ -157,7 +230,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           amount: proofForm.amount,
           paymentDate: proofForm.paymentDate,
           proofReference: proofForm.proofReference,
-          proofFileName: proofForm.proofFileName || 'bukti-transfer-wali.jpg',
+          proofFileName: proofForm.proofFileName,
+          proofFileMime: proofForm.proofFileMime,
+          proofFileData: proofForm.proofFileData,
           payerNote: proofForm.payerNote,
         },
       });
@@ -213,20 +288,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       onSignOut={onSignOut}
     >
       <div className="pb-20 lg:pb-6 space-y-5">
-        {feedback && (
-          <div
-            className={`flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-              feedback.type === 'success'
-                ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-                : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-            }`}
-          >
-            <span>{feedback.text}</span>
-            <button type="button" onClick={() => setFeedback(null)} className="text-xs font-semibold underline ml-4">
-              Tutup
-            </button>
-          </div>
-        )}
+        <FeedbackBanner
+          type={feedback?.type === 'success' ? 'ok' : 'err'}
+          text={feedback?.text ?? null}
+          onRetry={feedback?.type === 'error' && !data ? loadData : undefined}
+        />
 
         {loading && <div className="h-64 rounded-xl border border-[#E3EAF2] bg-white animate-pulse" />}
 
@@ -320,15 +386,20 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           </div>
 
                           {inv.balance > 0 && inv.liveStatus !== 'cancelled' && (
-                            <button
+                            <motion.button
                               type="button"
+                              whileTap={{ scale: 0.98 }}
                               onClick={() => {
+                                setFileError(null);
                                 setUploadInvoice({ id: inv.id, title: inv.title, balance: inv.balance });
                                 setProofForm({
                                   amount: inv.balance,
                                   paymentDate: new Date().toISOString().slice(0, 10),
                                   proofReference: '',
-                                  proofFileName: 'struk-transfer-spp.jpg',
+                                  proofFileName: '',
+                                  proofFileMime: '',
+                                  proofFileSize: 0,
+                                  proofFileData: '',
                                   payerNote: `Transfer ${inv.title} - ${activeChild.fullName}`,
                                 });
                               }}
@@ -336,7 +407,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                             >
                               <Upload className="h-3.5 w-3.5" />
                               Unggah Bukti Transfer
-                            </button>
+                            </motion.button>
                           )}
                         </div>
                       );
@@ -383,30 +454,48 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                               )}
                             </div>
 
-                            {pay.status === 'verified' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setReceiptModal({
-                                    schoolName: data.school?.name ?? 'Sekolah',
-                                    receiptNumber: pay.receiptNumber,
-                                    studentName: activeChild.fullName,
-                                    studentNis: activeChild.nis,
-                                    className: activeChild.className,
-                                    method: pay.method,
-                                    paymentDate: pay.paymentDate,
-                                    proofReference: pay.proofReference,
-                                    amount: pay.amount,
-                                    status: pay.status,
-                                    payerNote: pay.payerNote,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA] whitespace-nowrap"
-                              >
-                                <Printer className="h-3.5 w-3.5" />
-                                Lihat Kuitansi
-                              </button>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {pay.hasProofFile && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewProof({
+                                      paymentId: pay.id,
+                                      receiptNumber: pay.receiptNumber,
+                                      fileName: pay.proofFileName || `bukti-${pay.receiptNumber}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-xs font-medium text-[#1B7A9E] hover:bg-[#F3F6FA] whitespace-nowrap"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  Lihat Bukti
+                                </button>
+                              )}
+                              {pay.status === 'verified' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReceiptModal({
+                                      schoolName: data.school?.name ?? 'Sekolah',
+                                      receiptNumber: pay.receiptNumber,
+                                      studentName: activeChild.fullName,
+                                      studentNis: activeChild.nis,
+                                      className: activeChild.className,
+                                      method: pay.method,
+                                      paymentDate: pay.paymentDate,
+                                      proofReference: pay.proofReference,
+                                      amount: pay.amount,
+                                      status: pay.status,
+                                      payerNote: pay.payerNote,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA] whitespace-nowrap"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  Lihat Kuitansi
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })
@@ -517,7 +606,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       <p className="mt-2 text-xs font-medium text-[#1E8255]">{privacyTestResult}</p>
                     )}
                   </div>
-                  {data.unlinkedStudentTestId && (
+                  {DEMO_CONTROLS_ENABLED && data.unlinkedStudentTestId && (
                     <button
                       type="button"
                       onClick={testOtherChildAccess}
@@ -564,95 +653,145 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       </nav>
 
       {/* Upload Manual Transfer Proof Modal */}
-      {uploadInvoice && activeChild && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4">
-          <form
-            onSubmit={handleSubmitProof}
-            className="w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+      <AnimatePresence>
+        {uploadInvoice && activeChild && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            onClick={() => {
+              if (!submitting) setUploadInvoice(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4"
           >
-            <div>
-              <h3 className="text-base font-bold text-[#172438]">Unggah Bukti Transfer Manual</h3>
-              <p className="mt-1 text-xs text-[#55657B]">
-                {activeChild.fullName} · {uploadInvoice.title} (Sisa:{' '}
-                <strong className="font-mono">{formatRupiah(uploadInvoice.balance)}</strong>)
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSubmitProof}
+              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#172438]">Unggah Bukti Transfer Manual</h3>
+                  <p className="mt-1 text-xs text-[#55657B]">
+                    {activeChild.fullName} · {uploadInvoice.title} (Sisa:{' '}
+                    <strong className="font-mono">{formatRupiah(uploadInvoice.balance)}</strong>)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setUploadInvoice(null)}
+                  className="rounded-md p-1 text-[#55657B] hover:bg-[#F3F6FA]"
+                  aria-label="Tutup modal bukti transfer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Nominal Transfer (mendukung cicilan)</label>
+                <input
+                  required
+                  type="number"
+                  min={Math.min(10000, uploadInvoice.balance)}
+                  max={uploadInvoice.balance}
+                  value={proofForm.amount}
+                  onChange={(e) => setProofForm({ ...proofForm, amount: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Tanggal Transfer</label>
+                  <input
+                    required
+                    type="date"
+                    value={proofForm.paymentDate}
+                    onChange={(e) => setProofForm({ ...proofForm, paymentDate: e.target.value })}
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">No. Referensi Bank</label>
+                  <input
+                    required
+                    value={proofForm.proofReference}
+                    onChange={(e) => setProofForm({ ...proofForm, proofReference: e.target.value })}
+                    placeholder="BSI-TRF-123456"
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">
+                  File Bukti Struk (JPG, PNG, atau PDF · Maks 2MB)
+                </label>
+                <input
+                  required
+                  type="file"
+                  accept="image/jpeg,image/png,application/pdf"
+                  onChange={(e) => handleSelectProofFile(e.target.files?.[0])}
+                  className="w-full rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3 py-1.5 text-xs text-[#4B5B70]"
+                />
+                {proofForm.proofFileName && !fileError && (
+                  <p className="mt-1.5 text-[11px] text-[#1E8255] font-medium">
+                    Terpilih: {proofForm.proofFileName} ({(proofForm.proofFileSize / 1024).toFixed(0)} KB)
+                  </p>
+                )}
+                {fileError && <p className="mt-1.5 text-[11px] text-[#C43E4B] font-medium">{fileError}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Catatan untuk Bendahara</label>
+                <input
+                  value={proofForm.payerNote}
+                  onChange={(e) => setProofForm({ ...proofForm, payerNote: e.target.value })}
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                />
+              </div>
+
+              <p className="text-[11px] text-[#55657B]">
+                Bukti transfer berstatus <strong>Menunggu Verifikasi</strong> dan belum mengurangi saldo tagihan sampai disetujui bendahara.
               </p>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Nominal Transfer (mendukung cicilan)</label>
-              <input
-                required
-                type="number"
-                min={10000}
-                max={uploadInvoice.balance}
-                value={proofForm.amount}
-                onChange={(e) => setProofForm({ ...proofForm, amount: Number(e.target.value) })}
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#324358] mb-1">Tanggal Transfer</label>
-                <input
-                  required
-                  type="date"
-                  value={proofForm.paymentDate}
-                  onChange={(e) => setProofForm({ ...proofForm, paymentDate: e.target.value })}
-                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
-                />
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setUploadInvoice(null)}
+                  className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
+                >
+                  Batal
+                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.98 }}
+                  disabled={submitting || !proofForm.proofFileData}
+                  className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F] disabled:opacity-50"
+                >
+                  {submitting ? 'Mengirim...' : 'Kirim Bukti Transfer'}
+                </motion.button>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#324358] mb-1">No. Referensi Bank</label>
-                <input
-                  required
-                  value={proofForm.proofReference}
-                  onChange={(e) => setProofForm({ ...proofForm, proofReference: e.target.value })}
-                  placeholder="BSI-TRF-123456"
-                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Pilih File Bukti Struk (JPG/PNG/PDF)</label>
-              <input
-                type="file"
-                accept="image/*,.pdf"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) setProofForm({ ...proofForm, proofFileName: file.name });
-                }}
-                className="w-full rounded-lg border border-[#D4DFEC] bg-[#FAFCFE] px-3 py-1.5 text-xs text-[#4B5B70]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Catatan untuk Bendahara</label>
-              <input
-                value={proofForm.payerNote}
-                onChange={(e) => setProofForm({ ...proofForm, payerNote: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
-              />
-            </div>
-            <p className="text-[11px] text-[#55657B]">
-              Bukti transfer berstatus <strong>Menunggu Verifikasi</strong> dan belum mengurangi saldo tagihan sampai disetujui bendahara.
-            </p>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setUploadInvoice(null)}
-                className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F]"
-              >
-                {submitting ? 'Mengirim...' : 'Kirim Bukti Transfer'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ProofPreviewModal
+        open={!!previewProof}
+        proofUrl={previewProof ? `/api/parent/payments/${previewProof.paymentId}/proof` : null}
+        membershipId={activeMembership.id}
+        receiptNumber={previewProof?.receiptNumber}
+        fileName={previewProof?.fileName}
+        onClose={() => setPreviewProof(null)}
+      />
 
       <ReceiptModal receipt={receiptModal} onClose={() => setReceiptModal(null)} />
     </AppShell>

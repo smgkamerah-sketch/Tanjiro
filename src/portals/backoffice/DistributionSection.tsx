@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch } from '../../lib/api';
+import { FeedbackBanner } from '../../components/FeedbackBanner';
 import { DIST_STATUS_META, formatDateTimeID, formatRupiah } from '../../lib/format';
-import { ArrowDownUp, Check, PackagePlus, Plus } from 'lucide-react';
+import { ArrowDownUp, Check, PackagePlus, Pencil, Plus, X } from 'lucide-react';
+
+interface PageMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 interface DistributionData {
   items: Array<{
@@ -36,6 +45,7 @@ interface DistributionData {
     student: { id: number; nis: string; fullName: string } | null;
     className: string;
   }>;
+  pagination?: PageMeta;
   students: Array<{ id: number; nis: string; fullName: string; className: string }>;
   classRecap: Array<{
     classId: number;
@@ -60,6 +70,7 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
 }) => {
   const [data, setData] = useState<DistributionData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
   const [subTab, setSubTab] = useState<'allocations' | 'inventory' | 'recap'>('allocations');
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -76,6 +87,15 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
     initialStock: 10,
   });
 
+  const [editItemTarget, setEditItemTarget] = useState<DistributionData['items'][number] | null>(null);
+  const [editItemForm, setEditItemForm] = useState({
+    code: '',
+    name: '',
+    category: 'buku' as 'buku' | 'seragam',
+    sizeVariant: '',
+    unitPrice: 0,
+  });
+
   const [stockModalItem, setStockModalItem] = useState<{ id: number; name: string; stockQty: number } | null>(null);
   const [stockForm, setStockForm] = useState({ movementType: 'in' as 'in' | 'out', quantity: 5, note: '' });
 
@@ -89,10 +109,23 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
     receiptNote: 'Diterima langsung di ruang distribusi sekolah',
   });
 
+  useEffect(() => {
+    if (!handoverTarget && !stockModalItem && !editItemTarget) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setHandoverTarget(null);
+        setStockModalItem(null);
+        setEditItemTarget(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [handoverTarget, stockModalItem, editItemTarget]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<DistributionData>('/api/school/distribution', { membershipId });
+      const res = await apiFetch<DistributionData>(`/api/school/distribution?page=${page}&limit=25`, { membershipId });
       setData(res);
       if (res.students.length > 0 && allocForm.studentId === 0) {
         setAllocForm((p) => ({ ...p, studentId: res.students[0].id }));
@@ -105,11 +138,32 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [membershipId]);
+  }, [membershipId, page]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handleUpdateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editItemTarget) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/items/${editItemTarget.id}`, {
+        method: 'PATCH',
+        membershipId,
+        body: editItemForm,
+      });
+      setFeedback({ type: 'success', text: `Master barang "${editItemForm.name}" berhasil diperbarui.` });
+      setEditItemTarget(null);
+      await loadData();
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memperbarui barang.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,20 +257,11 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
 
   return (
     <div className="space-y-5">
-      {feedback && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'success'
-              ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-              : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="text-xs font-semibold underline ml-4">
-            Tutup
-          </button>
-        </div>
-      )}
+      <FeedbackBanner
+        type={feedback?.type === 'success' ? 'ok' : 'err'}
+        text={feedback?.text ?? null}
+        onRetry={feedback?.type === 'error' ? loadData : undefined}
+      />
 
       {/* Toolbar */}
       <div className="flex flex-col gap-3 rounded-xl border border-[#E3EAF2] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -228,7 +273,7 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
               subTab === 'allocations' ? 'bg-white text-[#172438] shadow-xs' : 'text-[#55657B]'
             }`}
           >
-            Distribusi Siswa ({data.distributions.length})
+            Distribusi Siswa ({data.pagination?.total ?? data.distributions.length})
           </button>
           <button
             type="button"
@@ -489,6 +534,32 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
               </tbody>
             </table>
           </div>
+          {data.pagination && data.pagination.totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-[#EEF2F7] px-5 py-3 text-xs text-[#55657B]">
+              <span>
+                Halaman <strong className="font-mono text-[#172438]">{data.pagination.page}</strong> dari{' '}
+                <strong className="font-mono text-[#172438]">{data.pagination.totalPages}</strong> ({data.pagination.total} distribusi)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= data.pagination.totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -528,16 +599,35 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
                           {it.stockQty}
                         </span>
                       </td>
-                      <td className="px-5 py-3 text-right">
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
                         {canWrite && (
-                          <button
-                            type="button"
-                            onClick={() => setStockModalItem({ id: it.id, name: it.name, stockQty: it.stockQty })}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA]"
-                          >
-                            <ArrowDownUp className="h-3 w-3" />
-                            Stok
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditItemTarget(it);
+                                setEditItemForm({
+                                  code: it.code,
+                                  name: it.name,
+                                  category: it.category === 'seragam' ? 'seragam' : 'buku',
+                                  sizeVariant: it.sizeVariant,
+                                  unitPrice: it.unitPrice,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStockModalItem({ id: it.id, name: it.name, stockQty: it.stockQty })}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                            >
+                              <ArrowDownUp className="h-3 w-3" />
+                              Stok
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -607,134 +697,296 @@ export const DistributionSection: React.FC<DistributionSectionProps> = ({
       )}
 
       {/* Handover Modal */}
-      {handoverTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4">
-          <form
-            onSubmit={handleHandover}
-            className="w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+      <AnimatePresence>
+        {handoverTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            onClick={() => setHandoverTarget(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4"
           >
-            <div>
-              <h3 className="text-base font-semibold text-[#172438]">Catat Serah Terima Barang</h3>
-              <p className="mt-1 text-xs text-[#55657B]">
-                {handoverTarget.student?.fullName} · {handoverTarget.item?.name} (Sisa alokasi:{' '}
-                <strong className="font-mono">{handoverTarget.remainingQty}</strong> · Stok gudang:{' '}
-                <strong className="font-mono">{handoverTarget.item?.stockQty ?? 0}</strong>)
-              </p>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">
-                Jumlah Diserahkan (mendukung pengambilan sebagian; dicek terhadap stok)
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={handoverForm.quantity}
-                onChange={(e) => setHandoverForm({ ...handoverForm, quantity: Number(e.target.value) })}
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Nama Petugas</label>
-              <input
-                required
-                value={handoverForm.officerName}
-                onChange={(e) => setHandoverForm({ ...handoverForm, officerName: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Bukti / Catatan Serah Terima</label>
-              <input
-                required
-                value={handoverForm.receiptNote}
-                onChange={(e) => setHandoverForm({ ...handoverForm, receiptNote: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setHandoverTarget(null)}
-                className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F]"
-              >
-                {submitting ? 'Memproses...' : 'Simpan Serah Terima'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Stock Movement Modal */}
-      {stockModalItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4">
-          <form
-            onSubmit={handleAdjustStock}
-            className="w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
-          >
-            <div>
-              <h3 className="text-base font-semibold text-[#172438]">Mutasi Stok: {stockModalItem.name}</h3>
-              <p className="text-xs text-[#55657B]">Stok saat ini: {stockModalItem.stockQty}</p>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#324358] mb-1">Jenis Mutasi</label>
-                <select
-                  value={stockForm.movementType}
-                  onChange={(e) => setStockForm({ ...stockForm, movementType: e.target.value as 'in' | 'out' })}
-                  className="w-full rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-sm"
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleHandover}
+              className="max-h-[90vh] overflow-y-auto w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-[#172438]">Catat Serah Terima Barang</h3>
+                  <p className="mt-1 text-xs text-[#55657B]">
+                    {handoverTarget.student?.fullName} · {handoverTarget.item?.name} (Sisa alokasi:{' '}
+                    <strong className="font-mono">{handoverTarget.remainingQty}</strong> · Stok gudang:{' '}
+                    <strong className="font-mono">{handoverTarget.item?.stockQty ?? 0}</strong>)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHandoverTarget(null)}
+                  className="rounded-md p-1 text-[#55657B] hover:bg-[#F3F6FA]"
+                  aria-label="Tutup modal serah terima"
                 >
-                  <option value="in">Stok Masuk (+)</option>
-                  <option value="out">Stok Keluar (-)</option>
-                </select>
+                  <X className="h-4 w-4" />
+                </button>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#324358] mb-1">Jumlah</label>
+                <label className="block text-xs font-medium text-[#324358] mb-1">
+                  Jumlah Diserahkan (mendukung pengambilan sebagian; dicek terhadap stok)
+                </label>
                 <input
                   type="number"
                   min={1}
-                  required
-                  value={stockForm.quantity}
-                  onChange={(e) => setStockForm({ ...stockForm, quantity: Number(e.target.value) })}
+                  value={handoverForm.quantity}
+                  onChange={(e) => setHandoverForm({ ...handoverForm, quantity: Number(e.target.value) })}
                   className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
                 />
               </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#324358] mb-1">Catatan</label>
-              <input
-                required
-                value={stockForm.note}
-                onChange={(e) => setStockForm({ ...stockForm, note: e.target.value })}
-                placeholder="Restok dari penerbit / konveksi"
-                className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setStockModalItem(null)}
-                className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white"
-              >
-                Simpan Stok
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Nama Petugas</label>
+                <input
+                  required
+                  value={handoverForm.officerName}
+                  onChange={(e) => setHandoverForm({ ...handoverForm, officerName: e.target.value })}
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Bukti / Catatan Serah Terima</label>
+                <input
+                  required
+                  value={handoverForm.receiptNote}
+                  onChange={(e) => setHandoverForm({ ...handoverForm, receiptNote: e.target.value })}
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setHandoverTarget(null)}
+                  className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
+                >
+                  Batal
+                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.98 }}
+                  disabled={submitting}
+                  className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F]"
+                >
+                  {submitting ? 'Memproses...' : 'Simpan Serah Terima'}
+                </motion.button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Stock Movement Modal */}
+      <AnimatePresence>
+        {stockModalItem && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            onClick={() => setStockModalItem(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleAdjustStock}
+              className="max-h-[90vh] overflow-y-auto w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-[#172438]">Mutasi Stok: {stockModalItem.name}</h3>
+                  <p className="text-xs text-[#55657B]">Stok saat ini: {stockModalItem.stockQty}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStockModalItem(null)}
+                  className="rounded-md p-1 text-[#55657B] hover:bg-[#F3F6FA]"
+                  aria-label="Tutup modal stok"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Jenis Mutasi</label>
+                  <select
+                    value={stockForm.movementType}
+                    onChange={(e) => setStockForm({ ...stockForm, movementType: e.target.value as 'in' | 'out' })}
+                    className="w-full rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="in">Stok Masuk (+)</option>
+                    <option value="out">Stok Keluar (-)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Jumlah</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={stockForm.quantity}
+                    onChange={(e) => setStockForm({ ...stockForm, quantity: Number(e.target.value) })}
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Catatan</label>
+                <input
+                  required
+                  value={stockForm.note}
+                  onChange={(e) => setStockForm({ ...stockForm, note: e.target.value })}
+                  placeholder="Restok dari penerbit / konveksi"
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStockModalItem(null)}
+                  className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
+                >
+                  Batal
+                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.98 }}
+                  disabled={submitting}
+                  className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F]"
+                >
+                  Simpan Stok
+                </motion.button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Edit Inventory Item Modal */}
+      <AnimatePresence>
+        {editItemTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            onClick={() => setEditItemTarget(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleUpdateItem}
+              className="max-h-[90vh] overflow-y-auto w-full max-w-md rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-[#172438]">Edit Master Barang Inventori</h3>
+                  <p className="text-xs text-[#55657B]">Perubahan stok tetap dilakukan melalui menu Mutasi Stok.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditItemTarget(null)}
+                  className="rounded-md p-1 text-[#55657B] hover:bg-[#F3F6FA]"
+                  aria-label="Tutup modal edit barang"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Kode Barang</label>
+                  <input
+                    required
+                    value={editItemForm.code}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, code: e.target.value })}
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Kategori</label>
+                  <select
+                    value={editItemForm.category}
+                    onChange={(e) =>
+                      setEditItemForm({ ...editItemForm, category: e.target.value as 'buku' | 'seragam' })
+                    }
+                    className="w-full rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="buku">Buku</option>
+                    <option value="seragam">Seragam</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#324358] mb-1">Nama Barang</label>
+                <input
+                  required
+                  value={editItemForm.name}
+                  onChange={(e) => setEditItemForm({ ...editItemForm, name: e.target.value })}
+                  className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Ukuran / Varian</label>
+                  <input
+                    required
+                    value={editItemForm.sizeVariant}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, sizeVariant: e.target.value })}
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#324358] mb-1">Harga Satuan (Rp)</label>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={editItemForm.unitPrice}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, unitPrice: Number(e.target.value) })}
+                    className="w-full rounded-lg border border-[#D4DFEC] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditItemTarget(null)}
+                  className="rounded-lg border border-[#D4DFEC] px-4 py-2 text-sm text-[#324358]"
+                >
+                  Batal
+                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.98 }}
+                  disabled={submitting}
+                  className="rounded-lg bg-[#1B7A9E] px-4 py-2 text-sm font-medium text-white hover:bg-[#14617F]"
+                >
+                  {submitting ? 'Menyimpan...' : 'Simpan Barang'}
+                </motion.button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

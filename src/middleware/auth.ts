@@ -47,28 +47,62 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     const decoded = await adminAuth.verifyIdToken(token);
     await ensureSeeded();
 
-    const email = decoded.email ?? `${decoded.uid}@user.local`;
-    const displayName = decoded.name ?? email.split('@')[0];
+    const normalizedEmail = (decoded.email ?? `${decoded.uid}@user.local`).trim().toLowerCase();
+    const displayName = decoded.name ?? normalizedEmail.split('@')[0];
 
-    const [userRow] = await db
-      .insert(users)
-      .values({
-        uid: decoded.uid,
-        email,
-        displayName,
-        lastLoginAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
-          email,
-          displayName,
-          lastLoginAt: new Date(),
-        },
-      })
-      .returning();
+    // Check if an existing user matches Firebase uid, or if a school_admin pre-invited this email
+    const existingByUid = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, decoded.uid))
+      .limit(1);
 
-    await ensureUserMemberships(userRow.id);
+    let userRow = existingByUid[0];
+
+    if (userRow) {
+      const [updated] = await db
+        .update(users)
+        .set({ email: normalizedEmail, displayName, lastLoginAt: new Date() })
+        .where(eq(users.id, userRow.id))
+        .returning();
+      userRow = updated;
+    } else {
+      const pendingUid = `pending:${normalizedEmail}`;
+      const existingInvited = await db
+        .select()
+        .from(users)
+        .where(eq(users.uid, pendingUid))
+        .limit(1);
+
+      if (existingInvited.length > 0) {
+        const [claimed] = await db
+          .update(users)
+          .set({ uid: decoded.uid, email: normalizedEmail, displayName, lastLoginAt: new Date() })
+          .where(eq(users.id, existingInvited[0].id))
+          .returning();
+        userRow = claimed;
+      } else {
+        const [inserted] = await db
+          .insert(users)
+          .values({
+            uid: decoded.uid,
+            email: normalizedEmail,
+            displayName,
+            lastLoginAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: users.uid,
+            set: { email: normalizedEmail, displayName, lastLoginAt: new Date() },
+          })
+          .returning();
+        userRow = inserted;
+      }
+    }
+
+    // Security gate: only auto-provision multi-role demo memberships when explicitly enabled
+    if (process.env.ENABLE_DEMO_PROVISIONING === 'true') {
+      await ensureUserMemberships(userRow.id);
+    }
 
     req.firebaseUid = decoded.uid;
     req.dbUser = {

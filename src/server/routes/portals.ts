@@ -21,6 +21,7 @@ import {
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requireMembership, writeAuditLog } from '../../middleware/auth.ts';
 import { computeInvoiceStatus } from '../rbac.ts';
+import { generateUniqueCode, HttpError, validateAndDecodeProofFile } from '../ids.ts';
 import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
 
 export const portalsRouter = Router();
@@ -292,7 +293,12 @@ portalsRouter.get('/parent/overview', requireMembership('parent:portal'), async 
           }),
           balance: Math.max(0, i.netAmount - i.paidAmount),
         }));
-      const chPays = payRows.filter((p) => p.studentId === ch.id);
+      const chPays = payRows
+        .filter((p) => p.studentId === ch.id)
+        .map(({ proofFileData, ...rest }) => ({
+          ...rest,
+          hasProofFile: Boolean(proofFileData && rest.proofFileMime),
+        }));
       const chDists = distRows
         .filter((d) => d.studentId === ch.id)
         .map((d) => ({
@@ -384,19 +390,81 @@ portalsRouter.get('/parent/children/:studentId', requireMembership('parent:porta
   }
 });
 
+// Authenticated transfer proof download/preview scoped strictly to verified parent-child relationship
+portalsRouter.get('/parent/payments/:id/proof', requireMembership('parent:portal'), async (req: AuthRequest, res) => {
+  const tenantId = req.membership!.tenantId!;
+  const guardianId = req.membership!.guardianId;
+  const paymentId = Number(req.params.id);
+
+  if (!guardianId || !Number.isInteger(paymentId) || paymentId <= 0) {
+    return res.status(400).json({ error: 'ID pembayaran tidak valid.' });
+  }
+
+  try {
+    const [pay] = await db
+      .select()
+      .from(payments)
+      .where(and(eq(payments.id, paymentId), eq(payments.tenantId, tenantId)))
+      .limit(1);
+    if (!pay) {
+      return res.status(404).json({ error: 'Bukti pembayaran tidak ditemukan.' });
+    }
+
+    const link = await db
+      .select()
+      .from(studentGuardians)
+      .where(
+        and(
+          eq(studentGuardians.tenantId, tenantId),
+          eq(studentGuardians.guardianId, guardianId),
+          eq(studentGuardians.studentId, pay.studentId),
+          isNotNull(studentGuardians.verifiedAt)
+        )
+      )
+      .limit(1);
+
+    if (link.length === 0) {
+      return res.status(403).json({
+        error: 'Akses ditolak (Isolasi Wali): Anda tidak berhak melihat bukti pembayaran siswa ini.',
+      });
+    }
+
+    if (!pay.proofFileData || !pay.proofFileMime) {
+      return res.status(404).json({ error: 'File bukti transfer tidak tersedia untuk pembayaran ini.' });
+    }
+
+    const buffer = Buffer.from(pay.proofFileData, 'base64');
+    const safeName = (pay.proofFileName || `bukti-${pay.receiptNumber}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    res.setHeader('Content-Type', pay.proofFileMime);
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Parent payment proof fetch failed:', err);
+    res.status(500).json({ error: 'Gagal memuat file bukti transfer.' });
+  }
+});
+
 const submitProofSchema = z.object({
   studentId: z.number().int().positive(),
   invoiceId: z.number().int().positive(),
   amount: z.number().int().positive(),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   proofReference: z.string().min(4, 'Masukkan nomor referensi transfer minimal 4 karakter').max(120),
-  proofFileName: z.string().min(2).max(120),
+  proofFileName: z.string().min(2, 'Pilih file bukti transfer terlebih dahulu').max(180),
+  proofFileMime: z.string().min(3).max(80),
+  proofFileData: z.string().min(16, 'File bukti transfer wajib diunggah'),
   payerNote: z.string().max(240).default(''),
 });
 
 portalsRouter.post('/parent/payments/submit-proof', requireMembership('parent:portal', true, true), async (req: AuthRequest, res) => {
   const tenantId = req.membership!.tenantId!;
   const guardianId = req.membership!.guardianId;
+  if (!guardianId) {
+    return res.status(403).json({ error: 'Akun wali belum terhubung dengan data wali murid.' });
+  }
+
   const parsed = submitProofSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Data bukti transfer tidak valid.' });
@@ -404,6 +472,12 @@ portalsRouter.post('/parent/payments/submit-proof', requireMembership('parent:po
   const d = parsed.data;
 
   try {
+    const validatedFile = validateAndDecodeProofFile({
+      fileName: d.proofFileName,
+      mimeType: d.proofFileMime,
+      base64Data: d.proofFileData,
+    });
+
     // Verify parent-child ownership
     const link = await db
       .select()
@@ -411,7 +485,7 @@ portalsRouter.post('/parent/payments/submit-proof', requireMembership('parent:po
       .where(
         and(
           eq(studentGuardians.tenantId, tenantId),
-          eq(studentGuardians.guardianId, guardianId!),
+          eq(studentGuardians.guardianId, guardianId),
           eq(studentGuardians.studentId, d.studentId),
           isNotNull(studentGuardians.verifiedAt)
         )
@@ -421,49 +495,59 @@ portalsRouter.post('/parent/payments/submit-proof', requireMembership('parent:po
       return res.status(403).json({ error: 'Akses ditolak: Anda hanya dapat mengunggah bukti untuk anak yang terverifikasi.' });
     }
 
-    const [inv] = await db
-      .select()
-      .from(invoices)
-      .where(and(eq(invoices.id, d.invoiceId), eq(invoices.tenantId, tenantId), eq(invoices.studentId, d.studentId)))
-      .limit(1);
-    if (!inv) return res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
-    if (inv.status === 'cancelled') return res.status(400).json({ error: 'Tagihan sudah dibatalkan.' });
-
-    const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
-    if (remaining === 0) return res.status(400).json({ error: 'Tagihan ini sudah lunas.' });
-    if (d.amount > remaining) {
-      return res.status(400).json({
-        error: `Nominal transfer (Rp${d.amount.toLocaleString('id-ID')}) melebihi sisa tagihan (Rp${remaining.toLocaleString('id-ID')}).`,
-      });
-    }
-
     const [profile] = await db.select().from(schoolProfiles).where(eq(schoolProfiles.tenantId, tenantId)).limit(1);
     const prefix = profile?.receiptPrefix || 'KWT';
-    const receiptNumber = `${prefix}-${Date.now().toString().slice(-6)}`;
+    const receiptNumber = generateUniqueCode(prefix);
 
-    // Saved strictly as pending_verification — does NOT change invoice.paidAmount until verified by treasurer!
-    const [createdPayment] = await db
-      .insert(payments)
-      .values({
+    const result = await db.transaction(async (tx) => {
+      const [inv] = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.id, d.invoiceId), eq(invoices.tenantId, tenantId), eq(invoices.studentId, d.studentId)))
+        .for('update')
+        .limit(1);
+
+      if (!inv) throw new HttpError(404, 'Tagihan tidak ditemukan.');
+      if (inv.status === 'cancelled') throw new HttpError(400, 'Tagihan sudah dibatalkan.');
+
+      const remaining = Math.max(0, inv.netAmount - inv.paidAmount);
+      if (remaining === 0) throw new HttpError(400, 'Tagihan ini sudah lunas.');
+      if (d.amount > remaining) {
+        throw new HttpError(
+          400,
+          `Nominal transfer (Rp${d.amount.toLocaleString('id-ID')}) melebihi sisa tagihan (Rp${remaining.toLocaleString('id-ID')}).`
+        );
+      }
+
+      // Saved strictly as pending_verification — does NOT change invoice.paidAmount until verified by treasurer!
+      const [createdPayment] = await tx
+        .insert(payments)
+        .values({
+          tenantId,
+          studentId: d.studentId,
+          receiptNumber,
+          method: 'manual_transfer',
+          amount: d.amount,
+          paymentDate: d.paymentDate,
+          proofReference: d.proofReference.trim(),
+          proofFileName: validatedFile.cleanFileName,
+          proofFileMime: validatedFile.mimeType,
+          proofFileSize: validatedFile.sizeBytes,
+          proofFileData: validatedFile.normalizedBase64,
+          payerNote: d.payerNote.trim(),
+          status: 'pending_verification',
+          recordedByUserId: req.dbUser!.id,
+        })
+        .returning();
+
+      await tx.insert(paymentAllocations).values({
         tenantId,
-        studentId: d.studentId,
-        receiptNumber,
-        method: 'manual_transfer',
-        amount: d.amount,
-        paymentDate: d.paymentDate,
-        proofReference: d.proofReference,
-        proofFileName: d.proofFileName,
-        payerNote: d.payerNote,
-        status: 'pending_verification',
-        recordedByUserId: req.dbUser!.id,
-      })
-      .returning();
+        paymentId: createdPayment.id,
+        invoiceId: inv.id,
+        allocatedAmount: d.amount,
+      });
 
-    await db.insert(paymentAllocations).values({
-      tenantId,
-      paymentId: createdPayment.id,
-      invoiceId: inv.id,
-      allocatedAmount: d.amount,
+      return { createdPayment, invoiceNumber: inv.invoiceNumber };
     });
 
     await writeAuditLog({
@@ -473,12 +557,24 @@ portalsRouter.post('/parent/payments/submit-proof', requireMembership('parent:po
       actorRole: req.membership!.role,
       action: 'PARENT_PROOF_SUBMITTED',
       entityType: 'payment',
-      entityId: String(createdPayment.id),
-      metadata: { receiptNumber, invoiceNumber: inv.invoiceNumber, amount: d.amount },
+      entityId: String(result.createdPayment.id),
+      metadata: {
+        receiptNumber,
+        invoiceNumber: result.invoiceNumber,
+        amount: d.amount,
+        proofFileMime: validatedFile.mimeType,
+        proofFileSize: validatedFile.sizeBytes,
+      },
     });
 
-    res.status(201).json({ payment: createdPayment });
+    const { proofFileData: _omit, ...safePayment } = result.createdPayment;
+    res.status(201).json({
+      payment: { ...safePayment, hasProofFile: true },
+    });
   } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Submit parent proof failed:', err);
     res.status(500).json({ error: 'Gagal mengirim bukti transfer manual.' });
   }

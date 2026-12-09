@@ -381,6 +381,9 @@ export const payments = pgTable('payments', {
   paymentDate: text('payment_date').notNull(), // YYYY-MM-DD
   proofReference: text('proof_reference').notNull().default(''),
   proofFileName: text('proof_file_name'),
+  proofFileMime: text('proof_file_mime'),
+  proofFileSize: integer('proof_file_size'),
+  proofFileData: text('proof_file_data'),
   payerNote: text('payer_note').notNull().default(''),
   status: text('status').notNull().default('pending_verification'), // pending_verification, verified, rejected, reversed
   recordedByUserId: integer('recorded_by_user_id'),

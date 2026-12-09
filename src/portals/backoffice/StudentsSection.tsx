@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch } from '../../lib/api';
+import { FeedbackBanner } from '../../components/FeedbackBanner';
 import {
   DIST_STATUS_META,
   exportToCsv,
@@ -7,7 +9,14 @@ import {
   formatRupiah,
   INVOICE_STATUS_META,
 } from '../../lib/format';
-import { Download, Eye, Plus, Search, X } from 'lucide-react';
+import { Download, Eye, Pencil, Plus, Search, ShieldCheck, ShieldOff, X } from 'lucide-react';
+
+interface PageMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 interface StudentRow {
   id: number;
@@ -25,7 +34,7 @@ interface StudentRow {
     id: number;
     relationship: string;
     verifiedAt: string | null;
-    guardian: { id: number; fullName: string; phone: string; email: string } | null;
+    guardian: { id: number; fullName: string; relation?: string; phone: string; email: string; address?: string } | null;
   }>;
   totalArrears: number;
 }
@@ -60,6 +69,8 @@ interface StudentsSectionProps {
 
 export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, canWrite }) => {
   const [students, setStudents] = useState<StudentRow[]>([]);
+  const [pagination, setPagination] = useState<PageMeta | null>(null);
+  const [page, setPage] = useState(1);
   const [classes, setClasses] = useState<Array<{ id: number; name: string; gradeLevel: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -88,14 +99,48 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
   const [promoteClassId, setPromoteClassId] = useState<number>(0);
   const [promoteReason, setPromoteReason] = useState('');
 
+  // Edit Student & Guardian state inside 360° modal
+  const [editingStudent, setEditingStudent] = useState(false);
+  const [editStudentForm, setEditStudentForm] = useState({
+    nis: '',
+    nisn: '',
+    fullName: '',
+    gender: 'L' as 'L' | 'P',
+    birthDate: '',
+    address: '',
+  });
+  const [editingGuardianId, setEditingGuardianId] = useState<number | null>(null);
+  const [editGuardianForm, setEditGuardianForm] = useState({
+    fullName: '',
+    relation: 'Ayah' as 'Ayah' | 'Ibu' | 'Wali',
+    phone: '',
+    email: '',
+    address: '',
+  });
+
+  useEffect(() => {
+    if (!profile360 && !loading360) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProfile360(null);
+        setEditingStudent(false);
+        setEditingGuardianId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [profile360, loading360]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiFetch<{
         students: StudentRow[];
+        pagination?: PageMeta;
         classes: Array<{ id: number; name: string; gradeLevel: string }>;
-      }>('/api/school/students', { membershipId });
+      }>(`/api/school/students?page=${page}&limit=25`, { membershipId });
       setStudents(res.students);
+      setPagination(res.pagination ?? null);
       setClasses(res.classes);
       if (res.classes.length > 0 && form.classId === 0) {
         setForm((p) => ({ ...p, classId: res.classes[0].id }));
@@ -106,7 +151,7 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
     } finally {
       setLoading(false);
     }
-  }, [membershipId]);
+  }, [membershipId, page]);
 
   useEffect(() => {
     loadData();
@@ -114,13 +159,89 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
 
   const openStudent360 = async (studentId: number) => {
     setLoading360(true);
+    setEditingStudent(false);
+    setEditingGuardianId(null);
     try {
       const res = await apiFetch<Student360>(`/api/school/students/${studentId}`, { membershipId });
       setProfile360(res);
+      setEditStudentForm({
+        nis: res.student.nis,
+        nisn: res.student.nisn,
+        fullName: res.student.fullName,
+        gender: res.student.gender === 'P' ? 'P' : 'L',
+        birthDate: res.student.birthDate,
+        address: res.student.address,
+      });
     } catch (err: unknown) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memuat profil siswa.' });
     } finally {
       setLoading360(false);
+    }
+  };
+
+  const handleUpdateStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile360) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/students/${profile360.student.id}`, {
+        method: 'PATCH',
+        membershipId,
+        body: editStudentForm,
+      });
+      setFeedback({ type: 'success', text: `Data siswa "${editStudentForm.fullName}" berhasil diperbarui.` });
+      setEditingStudent(false);
+      await Promise.all([loadData(), openStudent360(profile360.student.id)]);
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memperbarui data siswa.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateGuardian = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile360 || !editingGuardianId) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/guardians/${editingGuardianId}`, {
+        method: 'PATCH',
+        membershipId,
+        body: editGuardianForm,
+      });
+      setFeedback({ type: 'success', text: `Data wali murid "${editGuardianForm.fullName}" berhasil diperbarui.` });
+      setEditingGuardianId(null);
+      await Promise.all([loadData(), openStudent360(profile360.student.id)]);
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal memperbarui data wali murid.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleGuardianVerify = async (linkId: number, verified: boolean) => {
+    if (!profile360) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/school/student-guardians/${linkId}/verify`, {
+        method: 'PATCH',
+        membershipId,
+        body: { verified },
+      });
+      setFeedback({
+        type: 'success',
+        text: verified
+          ? 'Relasi wali-anak berhasil diverifikasi. Wali kini dapat mengakses data anak di Portal Wali.'
+          : 'Verifikasi relasi wali-anak dicabut. Akses Portal Wali untuk anak ini dihentikan.',
+      });
+      await Promise.all([loadData(), openStudent360(profile360.student.id)]);
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Gagal mengubah status verifikasi wali.' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -205,20 +326,11 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
 
   return (
     <div className="space-y-5">
-      {feedback && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'success'
-              ? 'border-[#BCE3D0] bg-[#F1FAF5] text-[#186A45]'
-              : 'border-[#F2C6CB] bg-[#FDF2F3] text-[#A6313D]'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="text-xs font-semibold underline ml-4">
-            Tutup
-          </button>
-        </div>
-      )}
+      <FeedbackBanner
+        type={feedback?.type === 'success' ? 'ok' : 'err'}
+        text={feedback?.text ?? null}
+        onRetry={feedback?.type === 'error' ? loadData : undefined}
+      />
 
       {/* Search & Action Bar */}
       <div className="flex flex-col gap-3 rounded-xl border border-[#E3EAF2] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -396,13 +508,14 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
             </div>
           </div>
           <div className="flex justify-end pt-2 border-t border-[#EEF2F7]">
-            <button
+            <motion.button
               type="submit"
+              whileTap={{ scale: 0.98 }}
               disabled={submitting}
               className="rounded-lg bg-[#1B7A9E] px-5 py-2 text-sm font-medium text-white hover:bg-[#14617F] disabled:opacity-50"
             >
               {submitting ? 'Menyimpan...' : 'Simpan Data Siswa'}
-            </button>
+            </motion.button>
           </div>
         </form>
       )}
@@ -467,72 +580,366 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
             </tbody>
           </table>
         </div>
+        {pagination && pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-[#EEF2F7] px-5 py-3 text-xs text-[#55657B]">
+            <span>
+              Halaman <strong className="font-mono text-[#172438]">{pagination.page}</strong> dari{' '}
+              <strong className="font-mono text-[#172438]">{pagination.totalPages}</strong> ({pagination.total} siswa)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+              >
+                Sebelumnya
+              </button>
+              <button
+                type="button"
+                disabled={page >= pagination.totalPages}
+                onClick={() => setPage((p) => p + 1)}
+                className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1 font-medium text-[#172438] hover:bg-[#F3F6FA] disabled:opacity-40"
+              >
+                Berikutnya
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Student 360° Profile Modal */}
-      {(profile360 || loading360) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4">
-          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg">
-            {loading360 || !profile360 ? (
-              <div className="h-48 animate-pulse rounded-lg bg-[#F3F6FA]" />
-            ) : (
-              <div className="space-y-6">
-                <div className="flex items-start justify-between border-b border-[#EEF2F7] pb-4">
-                  <div>
-                    <p className="text-xs font-medium text-[#1B7A9E]">Student 360° Profile</p>
-                    <h3 className="mt-0.5 text-xl font-bold text-[#172438]">{profile360.student.fullName}</h3>
-                    <p className="mt-1 text-xs text-[#55657B] font-mono">
-                      NIS {profile360.student.nis} · NISN {profile360.student.nisn} · Lahir {formatDateID(profile360.student.birthDate)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setProfile360(null)}
-                    className="rounded-md p-1.5 text-[#55657B] hover:bg-[#F3F6FA]"
-                    aria-label="Tutup profil"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
-
-                {/* Restricted Note (Visible ONLY to roles with students:restricted_read like Kepala Sekolah) */}
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-sm">
-                  <div>
-                    <p className="text-xs font-semibold text-[#55657B]">Alamat & Kontak Wali Terverifikasi</p>
-                    <p className="mt-1 text-[#324358]">{profile360.student.address}</p>
-                    <div className="mt-2 space-y-1 text-xs text-[#4B5B70]">
-                      {profile360.guardians.map((g) => (
-                        <p key={g.id}>
-                          <strong>{g.guardian?.fullName}</strong> ({g.relationship}) · {g.guardian?.phone}
-                        </p>
-                      ))}
+      <AnimatePresence>
+        {(profile360 || loading360) && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            onClick={() => {
+              setProfile360(null);
+              setEditingStudent(false);
+              setEditingGuardianId(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#172438]/40 p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E3EAF2] bg-white p-6 shadow-lg"
+            >
+              {loading360 || !profile360 ? (
+                <div className="h-48 animate-pulse rounded-lg bg-[#F3F6FA]" />
+              ) : (
+                <div className="space-y-6">
+                  <div className="flex items-start justify-between gap-3 border-b border-[#EEF2F7] pb-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#1B7A9E]">Student 360° Profile</p>
+                      <h3 className="mt-0.5 text-xl font-bold text-[#172438]">{profile360.student.fullName}</h3>
+                      <p className="mt-1 text-xs text-[#55657B] font-mono">
+                        NIS {profile360.student.nis} · NISN {profile360.student.nisn} · Lahir {formatDateID(profile360.student.birthDate)}
+                      </p>
                     </div>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-[#55657B]">Prestasi & Catatan Akses Terbatas</p>
-                    {profile360.student.achievements.length > 0 ? (
-                      <ul className="mt-1 list-disc list-inside text-xs text-[#1E8255] space-y-1">
-                        {profile360.student.achievements.map((a, idx) => (
-                          <li key={idx}>{a}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-1 text-xs text-[#64748B]">Belum ada catatan prestasi.</p>
-                    )}
-                    <div className="mt-3 text-xs">
-                      <span className="font-semibold text-[#324358]">Catatan Terbatas: </span>
-                      {profile360.student.canViewRestrictedNote ? (
-                        <span className="text-[#4B5B70]">
-                          {profile360.student.restrictedNote || 'Tidak ada catatan khusus.'}
-                        </span>
-                      ) : (
-                        <span className="text-[#8B9BB0]">
-                          Terkunci (hanya dapat dilihat oleh Kepala Sekolah)
-                        </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingStudent((v) => !v)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {editingStudent ? 'Batal Edit' : 'Edit Siswa'}
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfile360(null);
+                          setEditingStudent(false);
+                          setEditingGuardianId(null);
+                        }}
+                        className="rounded-md p-1.5 text-[#55657B] hover:bg-[#F3F6FA]"
+                        aria-label="Tutup profil"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
                     </div>
                   </div>
-                </div>
+
+                  {/* Edit Student Basic Data Form */}
+                  {canWrite && editingStudent && (
+                    <form
+                      onSubmit={handleUpdateStudent}
+                      className="rounded-xl border border-[#D4DFEC] bg-[#FAFCFE] p-4 space-y-3"
+                    >
+                      <p className="text-xs font-semibold text-[#172438]">Perbarui Data Dasar Siswa</p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">NIS</label>
+                          <input
+                            required
+                            value={editStudentForm.nis}
+                            onChange={(e) => setEditStudentForm({ ...editStudentForm, nis: e.target.value })}
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">NISN</label>
+                          <input
+                            required
+                            value={editStudentForm.nisn}
+                            onChange={(e) => setEditStudentForm({ ...editStudentForm, nisn: e.target.value })}
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">Jenis Kelamin</label>
+                          <select
+                            value={editStudentForm.gender}
+                            onChange={(e) =>
+                              setEditStudentForm({ ...editStudentForm, gender: e.target.value as 'L' | 'P' })
+                            }
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="L">Laki-laki</option>
+                            <option value="P">Perempuan</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">Nama Lengkap</label>
+                          <input
+                            required
+                            value={editStudentForm.fullName}
+                            onChange={(e) => setEditStudentForm({ ...editStudentForm, fullName: e.target.value })}
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">Tanggal Lahir</label>
+                          <input
+                            required
+                            type="date"
+                            value={editStudentForm.birthDate}
+                            onChange={(e) => setEditStudentForm({ ...editStudentForm, birthDate: e.target.value })}
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-medium text-[#55657B] mb-1">Alamat Domisili</label>
+                          <input
+                            required
+                            value={editStudentForm.address}
+                            onChange={(e) => setEditStudentForm({ ...editStudentForm, address: e.target.value })}
+                            className="w-full rounded-lg border border-[#D4DFEC] bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingStudent(false)}
+                          className="rounded-lg border border-[#D4DFEC] bg-white px-3 py-1.5 text-xs text-[#324358]"
+                        >
+                          Batal
+                        </button>
+                        <motion.button
+                          type="submit"
+                          whileTap={{ scale: 0.98 }}
+                          disabled={submitting}
+                          className="rounded-lg bg-[#1B7A9E] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#14617F] disabled:opacity-50"
+                        >
+                          {submitting ? 'Menyimpan...' : 'Simpan Perubahan'}
+                        </motion.button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Restricted Note & Guardians */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-sm">
+                    <div>
+                      <p className="text-xs font-semibold text-[#55657B]">Alamat & Kontak Wali Murid</p>
+                      <p className="mt-1 text-[#324358]">{profile360.student.address}</p>
+                      <div className="mt-2.5 space-y-2.5 text-xs text-[#4B5B70]">
+                        {profile360.guardians.map((g) => {
+                          const isVerified = Boolean(g.verifiedAt);
+                          const isEditingThis = editingGuardianId === g.guardian?.id;
+                          return (
+                            <div
+                              key={g.id}
+                              className="rounded-lg border border-[#E8EEF5] bg-[#FAFCFE] p-2.5 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="font-semibold text-[#172438]">
+                                    {g.guardian?.fullName} ({g.relationship})
+                                  </p>
+                                  <p className="text-[11px] text-[#55657B]">
+                                    {g.guardian?.phone} · {g.guardian?.email}
+                                  </p>
+                                  <p
+                                    className={`mt-0.5 text-[11px] font-semibold ${
+                                      isVerified ? 'text-[#1E8255]' : 'text-[#B86B11]'
+                                    }`}
+                                  >
+                                    {isVerified ? 'Relasi Terverifikasi' : 'Belum Diverifikasi (Akses Wali Nonaktif)'}
+                                  </p>
+                                </div>
+                                {canWrite && g.guardian && (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isEditingThis) {
+                                          setEditingGuardianId(null);
+                                        } else if (g.guardian) {
+                                          setEditingGuardianId(g.guardian.id);
+                                          const rel =
+                                            g.guardian.relation === 'Ibu' || g.guardian.relation === 'Wali'
+                                              ? g.guardian.relation
+                                              : 'Ayah';
+                                          setEditGuardianForm({
+                                            fullName: g.guardian.fullName,
+                                            relation: rel,
+                                            phone: g.guardian.phone,
+                                            email: g.guardian.email,
+                                            address: g.guardian.address || profile360.student.address,
+                                          });
+                                        }
+                                      }}
+                                      className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-[11px] font-medium text-[#172438] hover:bg-[#F3F6FA]"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={submitting}
+                                      onClick={() => handleToggleGuardianVerify(g.id, !isVerified)}
+                                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                                        isVerified
+                                          ? 'border-[#F2C6CB] bg-white text-[#C43E4B] hover:bg-[#FDF2F3]'
+                                          : 'border-[#BCE3D0] bg-white text-[#1E8255] hover:bg-[#F1FAF5]'
+                                      }`}
+                                    >
+                                      {isVerified ? (
+                                        <>
+                                          <ShieldOff className="h-3 w-3" /> Cabut
+                                        </>
+                                      ) : (
+                                        <>
+                                          <ShieldCheck className="h-3 w-3" /> Verifikasi
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {canWrite && isEditingThis && (
+                                <form onSubmit={handleUpdateGuardian} className="space-y-2 border-t border-[#E3EAF2] pt-2">
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      required
+                                      value={editGuardianForm.fullName}
+                                      onChange={(e) =>
+                                        setEditGuardianForm({ ...editGuardianForm, fullName: e.target.value })
+                                      }
+                                      placeholder="Nama Wali"
+                                      className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                                    />
+                                    <select
+                                      value={editGuardianForm.relation}
+                                      onChange={(e) =>
+                                        setEditGuardianForm({
+                                          ...editGuardianForm,
+                                          relation: e.target.value as 'Ayah' | 'Ibu' | 'Wali',
+                                        })
+                                      }
+                                      className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                                    >
+                                      <option value="Ayah">Ayah</option>
+                                      <option value="Ibu">Ibu</option>
+                                      <option value="Wali">Wali</option>
+                                    </select>
+                                    <input
+                                      required
+                                      value={editGuardianForm.phone}
+                                      onChange={(e) =>
+                                        setEditGuardianForm({ ...editGuardianForm, phone: e.target.value })
+                                      }
+                                      placeholder="No. HP"
+                                      className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                                    />
+                                    <input
+                                      required
+                                      type="email"
+                                      value={editGuardianForm.email}
+                                      onChange={(e) =>
+                                        setEditGuardianForm({ ...editGuardianForm, email: e.target.value })
+                                      }
+                                      placeholder="Email Wali"
+                                      className="rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                                    />
+                                    <input
+                                      required
+                                      value={editGuardianForm.address}
+                                      onChange={(e) =>
+                                        setEditGuardianForm({ ...editGuardianForm, address: e.target.value })
+                                      }
+                                      placeholder="Alamat Wali"
+                                      className="col-span-2 rounded border border-[#D4DFEC] bg-white px-2 py-1 text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingGuardianId(null)}
+                                      className="rounded border border-[#D4DFEC] bg-white px-2.5 py-1 text-[11px] text-[#324358]"
+                                    >
+                                      Batal
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={submitting}
+                                      className="rounded bg-[#1B7A9E] px-2.5 py-1 text-[11px] font-medium text-white"
+                                    >
+                                      Simpan Wali
+                                    </button>
+                                  </div>
+                                </form>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-[#55657B]">Prestasi & Catatan Akses Terbatas</p>
+                      {profile360.student.achievements.length > 0 ? (
+                        <ul className="mt-1 list-disc list-inside text-xs text-[#1E8255] space-y-1">
+                          {profile360.student.achievements.map((a, idx) => (
+                            <li key={idx}>{a}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 text-xs text-[#64748B]">Belum ada catatan prestasi.</p>
+                      )}
+                      <div className="mt-3 text-xs">
+                        <span className="font-semibold text-[#324358]">Catatan Terbatas: </span>
+                        {profile360.student.canViewRestrictedNote ? (
+                          <span className="text-[#4B5B70]">
+                            {profile360.student.restrictedNote || 'Tidak ada catatan khusus.'}
+                          </span>
+                        ) : (
+                          <span className="text-[#8B9BB0]">
+                            Terkunci (hanya dapat dilihat oleh Kepala Sekolah)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
                 {/* Enrollment History */}
                 <div className="border-t border-[#EEF2F7] pt-4">
@@ -628,10 +1035,11 @@ export const StudentsSection: React.FC<StudentsSectionProps> = ({ membershipId, 
                   </div>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
-      )}
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
