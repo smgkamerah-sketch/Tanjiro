@@ -1,0 +1,6 @@
+{
+  "name": "SekolahHub",
+  "description": "Platform manajemen sekolah SaaS multi-tenant untuk administrasi, keuangan, distribusi buku dan seragam, serta portal keluarga.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
